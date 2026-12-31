@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -63,6 +65,28 @@ def test_gateway_job_is_a_launchd_osascript_child_that_reads_as_unsupervised(tmp
         release.write_text("", encoding="utf-8")
     assert wait_until(lambda: job.poll() is not None, timeout=30)
     assert job.poll() == 0
+
+
+@pytest.mark.platforms("macos")
+def test_one_off_job_defers_mounted_cwd_until_after_launch(tmp_path, monkeypatch):
+    mounted = Path("/Volumes/External Checkout")
+    log = tmp_path / "gateway-stdio.log"
+    monkeypatch.setenv("HERMES_REAL_HOME", str(tmp_path))
+    seen = []
+
+    def launchctl(*args, timeout):
+        if args[0] == "bootstrap":
+            plist_path = Path(args[2])
+            assert plist_path.stat().st_mode & 0o777 == 0o600
+            seen.append((plist_path, plistlib.loads(plist_path.read_bytes())))
+        return subprocess.CompletedProcess(args, 0, stdout="")
+
+    monkeypatch.setattr(launchd_runtime, "_launchctl", launchctl)
+    assert start_gateway_job(["/bin/pwd"], env={}, cwd=mounted, log_path=log)
+    (path, config), = seen
+    assert not path.exists()
+    assert config["WorkingDirectory"] == str(tmp_path)
+    assert "-C '/Volumes/External Checkout'" in config["ProgramArguments"][-1]
 
 
 def test_a_job_keeps_reporting_its_exit_past_the_spawn_deadline_once_the_ensure_moves_it(monkeypatch):

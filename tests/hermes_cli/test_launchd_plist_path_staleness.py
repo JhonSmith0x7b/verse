@@ -15,7 +15,11 @@ Hermes-owned prefix is compared, the shell tail is not.
 from __future__ import annotations
 
 import json
+import plistlib
 import re
+from pathlib import Path
+
+import pytest
 
 from hermes_cli import gateway as gateway_cli
 
@@ -133,3 +137,46 @@ def test_a_refresh_from_the_gateway_env_does_not_keep_the_superseded_node(monkey
 
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     assert gateway_cli.launchd_plist_is_current() is True
+
+
+@pytest.mark.platforms("macos")
+@pytest.mark.parametrize("volume", [None, "Storage", "External & Data"])
+def test_launchd_opens_only_local_paths_before_starting_gateway(tmp_path, monkeypatch, volume):
+    # Model a symlinked data home without writing to a mounted volume.
+    account = tmp_path / "account"
+    home = account / ".hermes"
+    logs = home / "logs"
+    logs.mkdir(parents=True)
+    mounted = Path("/Volumes") / volume / "hermes" if volume else home.resolve()
+    resolve = Path.resolve
+
+    def resolve_mount(path, *args, **kwargs):
+        if path.is_relative_to(home):
+            return mounted / path.relative_to(home)
+        return resolve(path, *args, **kwargs)
+
+    if volume:
+        monkeypatch.setattr(Path, "resolve", resolve_mount)
+    monkeypatch.setenv("HERMES_REAL_HOME", str(account))
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(gateway_cli, "get_hermes_home", lambda: home)
+    _, installed = _install_plist(monkeypatch, tmp_path, home)
+    assert gateway_cli.launchd_plist_is_current()
+    cfg = plistlib.loads(installed.encode())
+    assert cfg["EnvironmentVariables"]["HERMES_HOME"] == str(mounted)
+    if not volume:
+        assert cfg["WorkingDirectory"] == str(mounted)
+        assert cfg["StandardOutPath"] == str(logs / "gateway.log")
+        assert cfg["StandardErrorPath"] == str(logs / "gateway.error.log")
+        assert gateway_cli._launchd_reload_log_path() == logs / "launchd-reload.log"
+        return
+    assert cfg["WorkingDirectory"] == str(account)
+    for key in ("StandardOutPath", "StandardErrorPath"):
+        path = Path(cfg[key])
+        assert path.parent.is_dir()
+        assert path.is_relative_to(account / "Library" / "Logs")
+    assert cfg["StandardOutPath"] != cfg["StandardErrorPath"]
+    wrapper = cfg["ProgramArguments"][-1]
+    assert str(logs / "gateway.log") in wrapper
+    assert str(logs / "gateway.error.log") in wrapper
+    assert gateway_cli._launchd_reload_log_path().is_relative_to(account / "Library" / "Logs")

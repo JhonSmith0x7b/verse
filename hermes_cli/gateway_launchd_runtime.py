@@ -102,15 +102,20 @@ def start_gateway_job(command: list[str], *, env: dict[str, str], cwd: str | Pat
     """Run ``command`` as a one-off job in this user's GUI launchd domain. ``None`` when launchd
     cannot take it (no GUI session, e.g. over SSH): the caller starts it as a plain child instead.
     ``deadline`` (monotonic) bounds every launchctl call, here and in the job's ``poll()``."""
-    from hermes_cli.gateway_launchd import launchd_program_arguments
+    from hermes_cli.gateway_launchd import launchd_boot_path, launchd_program_arguments, launchd_working_directory
     _remove_finished_jobs(deadline)
     label = f"{LABEL_PREFIX}{uuid.uuid4().hex[:12]}"
     target = f"gui/{os.getuid()}/{label}"  # windows-footgun: ok — macOS-only module
     log_path = Path(log_path)
     # launchd stamps XPC_SERVICE_NAME=<label> on the job; the gateway must still read as the
     # unsupervised process it is, or /restart would exit for a respawn no KeepAlive provides.
-    wrapped = ["/usr/bin/env", "XPC_SERVICE_NAME=0", *command]
-    plist = log_path.parent / f".{label}.plist"
+    # launchd cannot chdir into a protected volume. Let env do it after exec so
+    # the child still starts in the requested checkout.
+    working_dir = launchd_working_directory(cwd)
+    chdir = ["-C", str(cwd)] if working_dir != str(cwd) else []
+    wrapped = ["/usr/bin/env", *chdir, "XPC_SERVICE_NAME=0", *command]
+    name = f".{label}.plist"
+    plist = launchd_boot_path(log_path.parent / name, name)
     fd = os.open(plist, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # holds the launch env
     try:
         with os.fdopen(fd, "wb") as handle:
@@ -118,7 +123,7 @@ def start_gateway_job(command: list[str], *, env: dict[str, str], cwd: str | Pat
                 "Label": label,
                 "ProgramArguments": launchd_program_arguments(wrapped, log_path, log_path),
                 "EnvironmentVariables": dict(env),
-                "WorkingDirectory": str(cwd),
+                "WorkingDirectory": working_dir,
                 "RunAtLoad": True,
             }, handle)
         done = _launchctl("bootstrap", f"gui/{os.getuid()}", str(plist),  # windows-footgun: ok — macOS-only

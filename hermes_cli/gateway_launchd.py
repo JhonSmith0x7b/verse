@@ -17,6 +17,7 @@ import time
 from xml.sax.saxutils import escape
 from datetime import UTC
 
+from hermes_constants import get_real_home
 from hermes_cli import gateway_service_owner
 from hermes_cli.gateway_launcher_viability import definition_launcher_failure
 
@@ -120,9 +121,28 @@ def _launchctl_bootstrap(domain: str, plist_path, label: str, *, timeout: int = 
         subprocess.run(bootstrap, check=True, timeout=timeout)
 
 
+def launchd_working_directory(cwd: str | Path) -> str:
+    """xpcproxy must be able to chdir before the gateway has a process identity."""
+    return get_real_home() if Path(cwd).resolve().is_relative_to("/Volumes") else str(cwd)
+
+
+def launchd_boot_path(path: Path, local_name: str) -> Path:
+    """Keep files launchd itself opens off mounted volumes, including symlinked homes.
+
+    macOS can deny xpcproxy access before exec (EX_CONFIG). The wrapper still opens
+    the actual gateway logs in the profile once it runs.
+    """
+    if not path.resolve().is_relative_to("/Volumes"):
+        return path
+    directory = Path(get_real_home()) / "Library" / "Logs" / "Hermes"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return directory / local_name
+
+
 def _launchd_reload_log_path() -> Path:
     """Path the launchd reload watchdog tails for persistent-orphan detection."""
-    return _gw().get_hermes_home() / "logs" / "launchd-reload.log"
+    log = _gw().get_hermes_home() / "logs" / "launchd-reload.log"
+    return launchd_boot_path(log, log.name)
 
 
 def _append_launchd_reload_log(message: str) -> None:
@@ -378,7 +398,7 @@ def service_path_prefix_entries() -> list[str]:
 def generate_launchd_plist() -> str:
     from html import escape
     # Stable cwd anchor — never the volatile source checkout (same rot risk as systemd's WorkingDirectory).
-    working_dir = _gw()._stable_service_working_dir()
+    working_dir = launchd_working_directory(_gw()._stable_service_working_dir())
     hermes_home = str(_gw().get_hermes_home().resolve())
     log_dir = _gw().get_hermes_home() / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -399,6 +419,8 @@ def generate_launchd_plist() -> str:
     prog_args_xml = "\n        ".join(
         f"<string>{escape(part)}</string>" for part in launchd_program_arguments(command, stdout_log, stderr_log)
     )
+    boot_stdout = launchd_boot_path(stdout_log, "launchd.log")
+    boot_stderr = launchd_boot_path(stderr_log, "launchd.error.log")
 
     from hermes_cli.gateway_bundled_env import launchd_bundled_env_xml
     bundled_env_xml = launchd_bundled_env_xml(_gw().get_launchd_plist_path())  # #85357
@@ -433,15 +455,15 @@ def generate_launchd_plist() -> str:
     </array>
     
     <key>WorkingDirectory</key>
-    <string>{working_dir}</string>
+    <string>{escape(working_dir)}</string>
     
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
-        <string>{sane_path}</string>
+        <string>{escape(sane_path)}</string>
 
         <key>HERMES_HOME</key>
-        <string>{hermes_home}</string>
+        <string>{escape(hermes_home)}</string>
         <key>HERMES_SUPERVISED_CHILD</key>
         <string>1</string>{bundled_env_xml}
     </dict>
@@ -480,10 +502,10 @@ def generate_launchd_plist() -> str:
     <integer>60</integer>
 {nofile_block}
     <key>StandardOutPath</key>
-    <string>{stdout_log}</string>
+    <string>{escape(str(boot_stdout))}</string>
     
     <key>StandardErrorPath</key>
-    <string>{stderr_log}</string>
+    <string>{escape(str(boot_stderr))}</string>
 </dict>
 </plist>
 """
@@ -736,11 +758,10 @@ def launchd_install(force: bool = False, *, start_now: bool = True, force_unit_p
             else:
                 # The plist was rewritten but launchd never registered it (or the write was refused):
                 # a success line here would hide an unloaded service with no KeepAlive.
-                from hermes_constants import display_hermes_home
                 print(
                     "⚠ Service definition could not be reloaded with launchd. "
                     "Run 'hermes gateway install --force' or check "
-                    f"{display_hermes_home()}/logs/launchd-reload.log for details."
+                    f"{_launchd_reload_log_path()} for details."
                 )
             return
 
