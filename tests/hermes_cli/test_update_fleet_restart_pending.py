@@ -94,13 +94,11 @@ def _make_head_moved_side_effect(pre_sha=PRE_SHA, post_sha=POST_SHA):
 def _patch_update_deps(monkeypatch, tmp_path, run_side_effect):
     """Isolate machine maintenance while exercising interrupted fleet updates."""
     monkeypatch.setattr(hermes_main.subprocess, "run", run_side_effect)
-    # The update's git (the commit point's target resolve, the move itself) goes through the custody
-    # runner; off Windows it calls subprocess.run, on Windows a job-bound Popen the fake above
-    # would miss. Fake the runner itself so the seam holds on every OS.
+    # The custody layer can spawn Git via Popen, bypassing subprocess.run.
     from hermes_cli import update_custody
 
-    monkeypatch.setattr(update_custody, "run",
-                        lambda argv, *, inherit_lock=False, **kw: run_side_effect(list(argv), **kw))
+    monkeypatch.setattr(update_custody, "run_git",
+                        lambda git_cmd, args, **kw: run_side_effect([*git_cmd, *args], **kw))
     monkeypatch.setattr(hermes_main, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(update_cmd, "_prepare_updated_checkout", lambda *a, **k: None)
     (tmp_path / ".git").mkdir()
@@ -113,12 +111,6 @@ def _patch_update_deps(monkeypatch, tmp_path, run_side_effect):
     monkeypatch.setattr(
         update_cmd_fleet, "_restart_macos_launchd_gateways", lambda *a, **k: None
     )
-    monkeypatch.setattr(
-        hermes_main,
-        "_get_origin_url",
-        lambda *a, **k: "https://github.com/NousResearch/hermes-agent.git",
-    )
-    monkeypatch.setattr(update_cmd, "_is_fork", lambda *a, **k: False)
     monkeypatch.setattr(
         hermes_main, "_stash_local_changes_if_needed", lambda *a, **k: None
     )

@@ -82,14 +82,14 @@ For a command-line only install without Hermes Desktop, run:
 
 #### Linux / macOS / WSL2
 ```bash
-curl -fsSL https://hermesagent.com/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/JhonSmith0x7b/verse/main/scripts/install.sh | bash
 ```
 
 #### Windows (native)
 
 Run in powershell:
 ```powershell
-iex (irm https://hermesagent.com/install.ps1) 
+iex (irm https://raw.githubusercontent.com/JhonSmith0x7b/verse/main/scripts/install.ps1)
 ```
 
 If you want to install & run Hermes Desktop after a command-line only install, simply run
@@ -118,10 +118,9 @@ app included, already has it. Where PM has no Chromium build (Android/Termux,
 musl Linux), Hermes uses a system `chromium` on `PATH` instead.
 Other optional tools use their feature-specific installation paths.
 
-A new install lands on the latest stable release, the channel `hermes update`
-follows from then on (see [Updating](./updating.md)). To install the tip of
-`main` instead, pass `--channel main` on POSIX or `-Channel main` on Windows
-(or set `HERMES_INSTALL_CHANNEL=main` first, for the one-liners).
+A new Verse source install tracks `main` on `JhonSmith0x7b/verse`. Rerunning
+the installer keeps an existing checkout's `origin` unless you explicitly set
+`HERMES_REPO_URL`. See [Updating](./updating.md) for channel selection.
 
 To leave the browser tools out, pass `--skip-browser` on POSIX or `-SkipBrowser`
 on Windows; for the computer-use driver, `--skip-computer-use` /
@@ -259,7 +258,7 @@ configuration, and launcher must belong to that user.
 2. As the service user, run the regular installer:
 
    ```bash
-   curl -fsSL https://hermesagent.com/install.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/JhonSmith0x7b/verse/main/scripts/install.sh | bash
    ```
 
 3. Add the actual launcher directory to the service user's shell environment:

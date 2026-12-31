@@ -52,7 +52,7 @@ def source(tmp_path, monkeypatch):
     monkeypatch.setattr(update_cmd, "_begin_update_receipt_and_plan", lambda *_: None)
     monkeypatch.setattr(main, "_run_pre_update_backup", lambda *_: None)
     monkeypatch.setattr(main, "_pause_windows_gateways_for_update", lambda: None)
-    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (False, ["git"], False))
+    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (False, ["git"]))
     return SimpleNamespace(home=home, origin=origin, root=checkout, commits=commits, parser=parser)
 
 
@@ -360,7 +360,7 @@ def test_retirement_refuses_to_downgrade_newer_source(
         git(source.root.parent, "clone", "--depth=1", source.origin.as_uri(), str(source.root))
     if transport == "zip":
         (source.root / "pyproject.toml").write_text('[project]\nversion = "1.2.2"\n')
-        monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (True, ["git"], False))
+        monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (True, ["git"]))
     original = deepcopy(saved(source))
     completed = []
     monkeypatch.setattr(update_cmd, "_complete_source_update", lambda request: completed.append(request))
@@ -379,8 +379,10 @@ def test_tagless_zip_apply_uses_pinned_source_archive(source, monkeypatch, dirty
     from hermes_cli import update_cmd_zip
 
     name = "zip-preview"
+    repository = "JhonSmith0x7b/verse"
+    git(source.root, "remote", "set-url", "origin", f"https://github.com/{repository}.git")
     set_install_channel(name, source.root)
-    install_reader(monkeypatch, reader_result(source, name, "stable"))
+    install_reader(monkeypatch, reader_result(source, name, "stable", repository=repository))
     archive = source.home / "source.zip"
     git(source.origin, "archive", "--format=zip", "--prefix=hermes-agent-fixture/",
         "--output=" + str(archive), source.commits[1])
@@ -390,7 +392,7 @@ def test_tagless_zip_apply_uses_pinned_source_archive(source, monkeypatch, dirty
         urls.append(url)
         shutil.copyfile(archive, filename)
     monkeypatch.setattr(urllib.request, "urlretrieve", download)
-    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (True, ["git"], False))
+    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (True, ["git"]))
     completed = []
     monkeypatch.setattr(update_cmd, "_complete_source_update", lambda req: completed.append(deepcopy(req)))
     if dirty:
@@ -402,7 +404,7 @@ def test_tagless_zip_apply_uses_pinned_source_archive(source, monkeypatch, dirty
         assert (source.root / "notes.txt").read_text() == "do not remove"
     else:
         update_cmd._cmd_update_impl(source.parser.parse_args(["update"]), False)
-        assert urls == [f"https://github.com/NousResearch/hermes-agent/archive/{source.commits[1]}.zip"]
+        assert urls == [f"https://github.com/{repository}/archive/{source.commits[1]}.zip"]
         assert (source.root / "content.txt").read_text() == "published"
         assert completed[0]["expected_sha"] == source.commits[1]
         assert completed[0]["channel_retirement"]["destination"] == "stable"

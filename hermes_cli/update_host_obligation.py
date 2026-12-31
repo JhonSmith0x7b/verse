@@ -297,7 +297,7 @@ def _baseline_for(owner: str, existing: Optional[dict], path: Path) -> Optional[
     """What ``owner``'s release must put back (base64; ``None`` = absent): the record as it stood
     before ``owner``'s first stake in it (review R1).
 
-    A run re-arms with one owner as it retargets (CP0 branch, origin pull, upstream fork ff), so
+    A run re-arms with one owner as it retargets (CP0 branch, origin pull), so
     "the record already has owners" never means "nothing was here": a new owner keeps the bytes
     there now, other owners' stakes included; an owner already in the record carries the baseline
     it saved then, or, when it shared the record with others, the shared record minus its own stake.

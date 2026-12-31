@@ -1,4 +1,4 @@
-"""Retired dependency hooks requested by already-running historical updaters."""
+"""Retired hooks requested by already-running historical updaters."""
 from typing import NoReturn
 
 from hermes_cli._old_updater import stop_historical_updater
@@ -73,3 +73,25 @@ def _handoff_reapable_backend_pids(matches: list[tuple[int, str, str]]) -> NoRet
 
 def _stop_process_trees(pids: list[int] | list[tuple[int, int]]) -> NoReturn:
     stop_historical_updater("hermes_cli.old_updater_deps._stop_process_trees")
+
+
+# Older updaters can resolve these imports after replacing their own checkout.
+# Decline their optional upstream step without reading remotes or writing a marker.
+def _has_upstream_remote(git_cmd, cwd) -> bool:
+    return False
+
+
+def _add_upstream_remote(git_cmd, cwd) -> bool:
+    return False
+
+
+def _should_skip_upstream_prompt() -> bool:
+    return True
+
+
+def _mark_skip_upstream_prompt() -> None:
+    return None
+
+
+def _sync_with_upstream_if_needed(git_cmd, cwd, *, assume_yes=False, input_fn=None, checkout_move=None) -> bool:
+    return False

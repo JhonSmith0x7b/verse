@@ -147,26 +147,8 @@ def tracking_refspec(remote: str, branch: str) -> str:
     return f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}"
 
 
-def _fetch(git_cmd: list[str], root: Path, depth_args: list[str], remote: str, branch: str):
-    print(f"→ Fetching from {remote}...")
-    return _git(
-        git_cmd, root, ["fetch", *depth_args, remote, tracking_refspec(remote, branch)],
-        **_uc()._no_prompt_git_kwargs())
-
-
 def fetch_compare_branch(git_cmd: list[str], root: Path, branch: str, depth_args: list[str]):
-    """Fetch only ``branch`` and return ``(fetch_result, compare_ref)``.
-
-    A bare ``git fetch <remote>`` pulls every ref, and this repo has thousands of auto-generated
-    branches. ``main`` prefers upstream as the canonical reference; other branches go straight
-    to origin, because a fork's branch usually has no upstream counterpart.
-    """
-    if branch == "main":
-        # A local probe (~6 ms) spares non-fork installs a failed network fetch (~0.3-1 s).
-        if _git(git_cmd, root, ["remote", "get-url", "upstream"]).returncode == 0:
-            fetch_result = _fetch(git_cmd, root, depth_args, "upstream", branch)
-            if fetch_result.returncode == 0:
-                return fetch_result, f"upstream/{branch}"
+    """Compare against the same origin ref the updater will apply, fetching only that branch."""
     from hermes_cli.gitlock import fetch_with_partial_clone_recovery
     # Marking the unmarked packs clears the git 2.53+ partial-clone pack-objects crash (#124272).
     print("→ Fetching from origin...")
@@ -196,6 +178,22 @@ def compare_ref_exists(git_cmd: list[str], root: Path, compare_branch: str) -> b
     return _git(git_cmd, root, ["rev-parse", "--verify", "--quiet", compare_branch]).returncode == 0
 
 
+def github_origin(git_cmd: list[str], root: Path) -> str | None:
+    """No default repository for checkout-specific API calls or source archives."""
+    from hermes_cli.source_releases import github_repository
+
+    origin = _git(git_cmd, root, ["config", "--get", "remote.origin.url"])
+    return github_repository(origin.stdout) if origin.returncode == 0 else None
+
+
+def origin_behind_count(git_cmd: list[str], root: Path, head_sha: str, target_sha: str) -> int | None:
+    """Ask only the selected GitHub repository for ancestry missing from a shallow clone."""
+    from hermes_cli.source_check import _github_compare_behind
+
+    repository = github_origin(git_cmd, root)
+    return _github_compare_behind(head_sha, target_sha, repository) if repository else None
+
+
 def report_shallow_verdict(git_cmd: list[str], root: Path, compare_branch: str) -> None:
     """Report behind-ness without local history across the shallow boundary.
 
@@ -208,9 +206,8 @@ def report_shallow_verdict(git_cmd: list[str], root: Path, compare_branch: str) 
         print("✓ Already up to date.")
         return
     from hermes_cli.config import recommended_update_command
-    from hermes_cli.source_check import _github_compare_behind
 
-    counted = _github_compare_behind(head_sha, target_sha)
+    counted = origin_behind_count(git_cmd, root, head_sha, target_sha)
     if counted == 0:
         # Local commits on top of the remote tip — not behind.
         print("✓ Already up to date.")
@@ -246,7 +243,7 @@ def select_apply_target(args, branch: str, request: dict, *, git_cmd, stop) -> t
     from copy import deepcopy
 
     from hermes_cli.release_channels import retrying_reads
-    from hermes_cli.source_releases import resolve_source_target
+    from hermes_cli.source_releases import VERSE_REPOSITORY, resolve_source_target
     from hermes_cli.update_channel import channel_record, read_channel_config, rides_default_channel
     from hermes_cli.update_cmd_common import _record_stop
 
@@ -258,8 +255,9 @@ def select_apply_target(args, branch: str, request: dict, *, git_cmd, stop) -> t
     print(f"→ Update channel: {selected}")
     try:
         with retrying_reads():
-            target = resolve_source_target(selected, git_cmd, root,
-                                           forward_only=rides_default_channel(original, selected, root))
+            target = resolve_source_target(
+                selected, git_cmd, root, repository=VERSE_REPOSITORY if git_cmd is None else None,
+                forward_only=rides_default_channel(original, selected, root))
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         from hermes_cli.update_cmd_git import GITHUB_UNREACHABLE_NOTICE, github_unreachable
 

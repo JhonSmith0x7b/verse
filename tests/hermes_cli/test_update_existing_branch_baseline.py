@@ -32,19 +32,19 @@ def checkout(tmp_path, monkeypatch):
     return root, old, tip
 
 
-def prepare(root, *, is_fork=False):
+def prepare(root):
     return update_cmd._prepare_checkout_for_update(
         ["git"], "main", update_cmd._current_branch_name(["git"], check=True),
-        is_fork=is_fork, assume_yes=True, gateway_mode=False, gw_input_fn=None,
+        assume_yes=True, gateway_mode=False, gw_input_fn=None,
         switch_branch=False, _windows_gateway_resume=None,
     )
 
 
-def pull(plan, **kwargs):
+def pull(plan):
     return update_cmd._pull_updates(
         ["git"], "main", plan.auto_stash_ref, prompt_for_restore=False,
         gw_input_fn=None, discard_local_changes=False, keep_stash=False,
-        pre_sync_sha=plan.pre_sync_sha, rollback_branch=plan.rollback_branch, **kwargs,
+        pre_sync_sha=plan.pre_sync_sha, rollback_branch=plan.rollback_branch,
     )
 
 
@@ -167,66 +167,15 @@ def test_stale_local_main_can_catch_up_to_original_detached_tip(checkout):
     assert git(root, "rev-parse", "main") == tip
 
 
-@pytest.mark.parametrize("upstream_result", ["original", "unchanged", "wrong-branch", "reverted"])
-def test_fork_sync_after_stale_branch_repair(checkout, monkeypatch, upstream_result):
-    root, old, tip = checkout
-    git(root, "checkout", "-q", "main")
-    git(root, "commit", "--allow-empty", "-qm", "upstream")
-    upstream_tip = git(root, "rev-parse", "HEAD")
-    git(root, "checkout", "-q", "--detach", upstream_tip)
-    git(root, "branch", "-f", "main", old)
-    plan = prepare(root)
-
-    def sync(*args, **kwargs):
-        assert git(root, "rev-parse", "HEAD") == tip
-        if upstream_result == "original":
-            git(root, "merge", "--ff-only", upstream_tip)
-        elif upstream_result == "wrong-branch":
-            git(root, "checkout", "-qb", "wrong")
-        elif upstream_result == "reverted":
-            git(root, "reset", "--hard", old)
-        return True
-
-    monkeypatch.setattr(update_cmd._m(), "_sync_with_upstream_if_needed", sync)
-    if upstream_result in {"wrong-branch", "reverted"}:
-        with pytest.raises(SystemExit) as exc:
-            pull(plan, sync_upstream=True)
-        assert exc.value.code == 1
-    else:
-        request = complete(plan, pull(plan, sync_upstream=True), monkeypatch)
-        assert request["expected_sha"] == (upstream_tip if upstream_result == "original" else tip)
-        assert git(root, "rev-parse", "main") == (upstream_tip if upstream_result == "original" else tip)
-        assert git(root, "rev-parse", "--abbrev-ref", "HEAD") == "main"
-
-
-def test_early_fork_sync_without_push_still_completes(checkout, monkeypatch):
-    root, _old, tip = checkout
-    git(root, "checkout", "-q", "main")
-    git(root, "commit", "--allow-empty", "-qm", "upstream")
-    upstream_tip = git(root, "rev-parse", "HEAD")
-    git(root, "checkout", "-q", "--detach", tip)
-    git(root, "branch", "-f", "main", tip)
-
-    def sync(*args, **kwargs):
-        git(root, "merge", "--ff-only", upstream_tip)
-        # Successful local sync need not push the new SHA to origin.
-        return True
-
-    monkeypatch.setattr(update_cmd._m(), "_sync_with_upstream_if_needed", sync)
-    plan = prepare(root, is_fork=True)
-    assert plan.upstream_checked
-    assert git(root, "rev-parse", "HEAD") == upstream_tip
-    assert git(root, "rev-parse", "origin/main") == tip
-    request = complete(plan, pull(plan, sync_upstream=True), monkeypatch)
-    assert request["expected_sha"] == upstream_tip
-
-
 def test_command_hands_off_after_existing_main_switch(update_tree, monkeypatch, capsys):
     t = update_tree
     monkeypatch.setattr("hermes_cli.update_owning_install.retarget_to_owning_install", lambda *_: None)
     run = subprocess.run
 
     def local_git_only(command, *args, **kwargs):
+        # Apple Git may need its local developer-tools probe before the first Git call.
+        if list(command) == ["/usr/bin/xcode-select", "-p"]:
+            return run(command, *args, **kwargs)
         assert Path(command[0]).name.lower() in {"git", "git.exe"}, command
         assert Path(kwargs["cwd"]).resolve() in {t.clone, t.origin}, command
         return run(command, *args, **kwargs)
@@ -236,16 +185,14 @@ def test_command_hands_off_after_existing_main_switch(update_tree, monkeypatch, 
     git(t.clone, "branch", "-f", "main", "origin/main")
     git(t.clone, "checkout", "-q", "--detach", t.base)
     t.args.channel = "main"
-    monkeypatch.setattr(update_cmd._m(), "_sync_with_upstream_if_needed", lambda *a, **k: True)
     update_cmd._m().cmd_update(t.args)
     assert git(t.clone, "rev-parse", "HEAD") == t.newer
     assert len(t.requests) == 1
     assert "Already up to date" not in capsys.readouterr().out
 
 
-def test_fork_sync_round_trip_is_not_misclassified_as_noop(tmp_path, monkeypatch):
-    """origin/main moves first, then the upstream sync returns HEAD to the SHA that was
-    running before the update: still a successful branch repair, not a no-op."""
+def test_repair_stale_main_preserves_upstream_tracking_ref(tmp_path, monkeypatch):
+    """An upstream ref at the old detached HEAD cannot override the selected origin tip."""
     root = tmp_path / "fork"
     init_repo(root, monkeypatch)
 
@@ -261,20 +208,15 @@ def test_fork_sync_round_trip_is_not_misclassified_as_noop(tmp_path, monkeypatch
     git(root, "update-ref", "refs/remotes/origin/main", fork_tip)
     git(root, "update-ref", "refs/remotes/upstream/main", upstream_tip)
 
-    plan = prepare(root, is_fork=True)
+    plan = prepare(root)
     assert plan.commit_count != 0
     assert plan.pre_sync_sha == upstream_tip
     assert git(root, "rev-parse", "HEAD") == old
 
-    def sync_upstream(*_args, **_kwargs):
-        git(root, "merge", "--ff-only", "refs/remotes/upstream/main")
-        return True
-
-    monkeypatch.setattr(update_cmd._m(), "_sync_with_upstream_if_needed", sync_upstream)
-    pull(plan, sync_upstream=True)
-
-    assert git(root, "rev-parse", "HEAD") == upstream_tip
-    assert git(root, "rev-parse", "main") == upstream_tip
+    request = complete(plan, pull(plan), monkeypatch)
+    assert request["expected_sha"] == fork_tip
+    assert git(root, "rev-parse", "main") == fork_tip
+    assert git(root, "rev-parse", "refs/remotes/upstream/main") == upstream_tip
     assert git(root, "rev-parse", "--abbrev-ref", "HEAD") == "main"
 
 

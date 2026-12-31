@@ -129,7 +129,7 @@ def test_zip_command_migrates_profiles_recovers_snapshot_and_verifies_fleet(
     zip_update, monkeypatch, route, gateway_mode,
 ):
     state = zip_update
-    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (route == "direct", ["git"], False))
+    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (route == "direct", ["git"]))
     monkeypatch.setattr(main, "_warn_orphaned_update_autostashes", lambda *args: None)
 
     def fail_fetch(*args, **kwargs):
@@ -200,7 +200,7 @@ def test_zip_failure_recovers_pause_without_completion_mutations(zip_update, mon
     old_project = (state.root / "pyproject.toml").read_bytes()
     original_tree = {p.relative_to(state.root): p.read_bytes()
                      for p in state.root.rglob("*") if p.is_file()}
-    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (route == "direct", ["git"], False))
+    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (route == "direct", ["git"]))
     monkeypatch.setattr(main, "_warn_orphaned_update_autostashes", lambda *args: None)
     monkeypatch.setattr(update_cmd, "_should_zip_fallback_on_update_error", lambda exc: True)
 
@@ -261,7 +261,7 @@ def test_zip_build_failure_after_swap_is_a_followup(zip_update, monkeypatch, rou
     import pm
 
     state = zip_update
-    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (route == "direct", ["git"], False))
+    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (route == "direct", ["git"]))
     monkeypatch.setattr(main, "_warn_orphaned_update_autostashes", lambda *args: None)
     monkeypatch.setattr(update_cmd, "_should_zip_fallback_on_update_error", lambda exc: True)
 
@@ -293,7 +293,7 @@ def test_zip_dependency_sync_failure_after_swap_is_a_followup(zip_update, monkey
     from hermes_cli.venv_sync import completion_pending_path
 
     state = zip_update
-    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (route == "direct", ["git"], False))
+    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (route == "direct", ["git"]))
     monkeypatch.setattr(main, "_warn_orphaned_update_autostashes", lambda *args: None)
     monkeypatch.setattr(update_cmd, "_should_zip_fallback_on_update_error", lambda exc: True)
 
@@ -332,7 +332,7 @@ def test_ctrl_c_after_the_swap_reports_the_new_code_not_a_failure(zip_update, mo
     # The tree is new, so the run is ``interrupted`` (never "failed" / "still on the previous
     # version") and the message says what is owed; a non-zero exit for an interrupt is fine.
     state = zip_update
-    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (True, ["git"], False))
+    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (True, ["git"]))
     monkeypatch.setattr(main, "_warn_orphaned_update_autostashes", lambda *args: None)
 
     def interrupted(request):
@@ -423,7 +423,7 @@ def test_installed_app_without_a_checkout_build_is_still_rebuilt(zip_update, mon
     built = []
     monkeypatch.setattr("hermes_cli.source_build.build_update_products",
                         lambda selected, *, desktop, after_dependencies=None: built.append(desktop))
-    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (True, ["git"], False))
+    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (True, ["git"]))
     monkeypatch.setattr(main, "_warn_orphaned_update_autostashes", lambda *args: None)
 
     update_cmd._cmd_update_impl(SimpleNamespace(branch="main", yes=True), False)
@@ -431,7 +431,12 @@ def test_installed_app_without_a_checkout_build_is_still_rebuilt(zip_update, mon
     assert built == [rebuilt]
 
 
-def test_unpinned_zip_update_owes_the_restart_for_the_archive_commit(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("origin", "repository"), [
+    (None, "JhonSmith0x7b/verse"),
+    ("git@github.com:example/own-repo.git", "example/own-repo"),
+    ("https://mirror.invalid/example/own-repo.git", None),
+])
+def test_unpinned_zip_update_owes_the_restart_for_the_archive_commit(tmp_path, monkeypatch, origin, repository):
     """A branch ZIP (no target SHA) still names its commit: GitHub archives carry it as the ZIP comment
     (``git archive``). The restart debt and the completion are armed for that commit, never for ''."""
     from hermes_cli import update_cmd_commit
@@ -444,13 +449,33 @@ def test_unpinned_zip_update_owes_the_restart_for_the_archive_commit(tmp_path, m
     with zipfile.ZipFile(archive, "w") as out:
         out.writestr("hermes-agent-main/payload.txt", "new")
         out.comment = sha.encode()
-    monkeypatch.setattr("urllib.request.urlretrieve", lambda url, dst: urlretrieve(archive.as_uri(), dst))
+    if origin:
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        subprocess.run(["git", "remote", "add", "origin", origin], cwd=root, check=True)
+        subprocess.run(["git", "add", "payload.txt"], cwd=root, check=True)
+        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                        "commit", "--no-gpg-sign", "-qm", "initial"], cwd=root, check=True)
+    downloads = []
+
+    def download(url, dst):
+        downloads.append(url)
+        return urlretrieve(archive.as_uri(), dst)
+
+    monkeypatch.setattr("urllib.request.urlretrieve", download)
     monkeypatch.setattr(main, "PROJECT_ROOT", root)
     monkeypatch.setattr(update_cmd_zip, "_abort_zip_update_if_dirty_tree", lambda: None)
     armed, completed = [], []
     monkeypatch.setattr(update_cmd_commit, "arm_commit_obligations", lambda _root, expected: armed.append(expected))
     monkeypatch.setattr(update_cmd, "_complete_source_update", lambda request: completed.append(dict(request)))
+    if repository is None:
+        with pytest.raises(SystemExit) as error:
+            update_cmd_zip._update_via_zip(SimpleNamespace(branch="main"), completion_request={})
+        assert error.value.code == 1
+        assert not downloads and not armed and not completed
+        assert (root / "payload.txt").read_text(encoding="utf-8") == "old"
+        return
     update_cmd_zip._update_via_zip(SimpleNamespace(branch="main"), completion_request={})
+    assert downloads == [f"https://github.com/{repository}/archive/refs/heads/main.zip"]
     assert (root / "payload.txt").read_text(encoding="utf-8-sig") == "new"
     assert armed == [sha]
     assert [request["expected_sha"] for request in completed] == [sha]

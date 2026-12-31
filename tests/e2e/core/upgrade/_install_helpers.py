@@ -256,7 +256,7 @@ def fresh_install_env(sb: Sandbox) -> dict[str, str]:
     install saves the choice, which carries every rerun (a rerun passes nothing, as users do)."""
     if sb.checkout.exists():
         return sb.env
-    return {**sb.env, "HERMES_INSTALL_CHANNEL": "main"}
+    return {**sb.env, "HERMES_INSTALL_CHANNEL": "main", "HERMES_REPO_URL": OFFICIAL_HTTPS}
 
 
 def pin_main_channel(sb: Sandbox) -> None:

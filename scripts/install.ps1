@@ -20,10 +20,9 @@
 #                         `hermes pm install cua-driver`
 #   -Verbose              stream every child command's output (the default
 #                         with redirected output and in CI)
-#   -Channel stable|main  stable (default): the latest published release, then
-#                         release to release; main: every commit. Also
-#                         $env:HERMES_INSTALL_CHANNEL (the only way under
-#                         `irm | iex`); an explicit choice is saved like
+#   -Channel stable|main  main (Verse default) follows every commit. stable follows
+#                         the latest release. Under `irm | iex`, set
+#                         $env:HERMES_INSTALL_CHANNEL. A choice is saved like
 #                         `hermes update --set-channel`
 [CmdletBinding(PositionalBinding=$false)]
 param(
@@ -86,7 +85,7 @@ $script:BoundParams = $PSBoundParameters
 # Under iex, script scope is the caller's session and outlives a run; start
 # each run without the previous run's answer (see Set-LauncherUserPath).
 $script:BinDirOnCallerPath = $null
-$RepoUrl = if ($env:HERMES_REPO_URL) { $env:HERMES_REPO_URL } else { "https://github.com/NousResearch/hermes-agent.git" }
+$RepoUrl = if ($env:HERMES_REPO_URL) { $env:HERMES_REPO_URL } else { "https://github.com/JhonSmith0x7b/verse.git" }
 
 # --- BEGIN GENERATED: bootstrap pins (scripts/gen-bootstrap-pins.py) ---
 # Derived from pm/lock.json. DO NOT EDIT BY HAND:
@@ -983,6 +982,15 @@ function Get-ChosenChannel {
     return ''
 }
 
+# Use just the GitHub owner and name, never credentials or local mirror URLs.
+function Get-GitHubRepository([string]$Origin) {
+    if ($Origin -match '^(?:https://(?:[^@/?#\s\\]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)([a-z0-9_-]+/[a-z0-9_.-]+)/?$') {
+        $repo = $Matches[1] -replace '\.git$', ''
+        if ($repo -notmatch '/\.{0,2}$') { return $repo }
+    }
+    return ''
+}
+
 # The latest published stable release (vX.Y.Z), the release `hermes update` resolves for the
 # stable channel. github.com's /releases/latest redirect answers when the API quota is spent, and
 # origin's highest vX.Y.Z tag (final tags are pushed by the publication run) when github.com's web
@@ -990,22 +998,25 @@ function Get-ChosenChannel {
 function Get-LatestStableRelease([string]$Origin) {
     $pattern = '^v(0|[1-9]\d{0,2})\.(0|[1-9]\d*)\.(0|[1-9]\d*)$'  # update_channel.STABLE_TAG_RE
     $tag = ''
-    try {
-        $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/NousResearch/hermes-agent/releases/latest' `
-            -Headers @{ Accept = 'application/vnd.github+json'; 'User-Agent' = 'hermes-installer' } -TimeoutSec 20
-        $tag = "$($release.tag_name)"
-    } catch { }
-    if ($tag -cnotmatch $pattern) {
+    $repo = Get-GitHubRepository $Origin
+    if ($repo) {
         try {
-            $request = [Net.HttpWebRequest]::Create('https://github.com/NousResearch/hermes-agent/releases/latest')
-            $request.Method = 'HEAD'
-            $request.AllowAutoRedirect = $false
-            $request.Timeout = 20000
-            $request.UserAgent = 'hermes-installer'
-            $response = $request.GetResponse()
-            try { if ("$($response.Headers['Location'])" -match '/releases/tag/([^/]+)$') { $tag = $Matches[1] } }
-            finally { $response.Close() }
+            $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" `
+                -Headers @{ Accept = 'application/vnd.github+json'; 'User-Agent' = 'hermes-installer' } -TimeoutSec 20
+            $tag = "$($release.tag_name)"
         } catch { }
+        if ($tag -cnotmatch $pattern) {
+            try {
+                $request = [Net.HttpWebRequest]::Create("https://github.com/$repo/releases/latest")
+                $request.Method = 'HEAD'
+                $request.AllowAutoRedirect = $false
+                $request.Timeout = 20000
+                $request.UserAgent = 'hermes-installer'
+                $response = $request.GetResponse()
+                try { if ("$($response.Headers['Location'])" -match '/releases/tag/([^/]+)$') { $tag = $Matches[1] } }
+                finally { $response.Close() }
+            } catch { }
+        }
     }
     if ($tag -cnotmatch $pattern) {
         $tags = @(Invoke-Native { git ls-remote --tags --refs $Origin 'refs/tags/v*' 2>$null } |
@@ -1023,7 +1034,7 @@ function Get-StableTarget([string]$Origin) {
     if ($Commit -or $Channel -ceq 'main') { return '' }
     if ($Channel -cne 'stable') {
         if ($Branch -cne 'main') { return '' }
-        if ($Origin -notmatch '^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)NousResearch/hermes-agent(\.git)?/?$') { return '' }
+        if ((Get-GitHubRepository $Origin) -ne 'NousResearch/hermes-agent') { return '' }
     }
     $release = Get-LatestStableRelease $Origin
     if ($release) { return $release }

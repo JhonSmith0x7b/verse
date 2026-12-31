@@ -6,7 +6,7 @@ The command process owns admission, the update lock and output lifetime, pre-upd
 inventory, all-agent snapshots, gateway pause, Git selection/stash/restore and
 syntax/HEAD guards, and the ZIP download/stage/dirty recheck/release graft/swap.
 It imports the completion transport before swapping code. Once the final tree is
-selected (including upstream merge), Git, already-current retry and ZIP all send
+selected, Git, already-current retry and ZIP all send
 one versioned JSON request to `update_completion.py` **from that tree**. No cached
 application module is evicted or reloaded in the command process.
 
@@ -182,8 +182,6 @@ Intended differences from the pre-transactional updater, for release notes:
   only once HEAD is that commit. A branch that moves during the switch is
   reported as a failed switch. The restart is owed for the HEAD the switch
   actually landed on.
-- The fork's upstream fast-forward is judged the same way before it moves. A
-  broken upstream commit rolls the whole update back.
 - A recovery marker whose target commit is gone (gc, re-clone) is retired only
   over a clean tracked tree at `pre`. Until then each launch warns.
 

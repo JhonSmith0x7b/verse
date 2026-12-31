@@ -136,7 +136,7 @@ def _setup_fork_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Simp
     )
 
 
-def _patch_cmd_update_harness(monkeypatch: pytest.MonkeyPatch, *, is_fork: bool = True):
+def _patch_cmd_update_harness(monkeypatch: pytest.MonkeyPatch):
     completed: list[dict] = []
     plans: list[object] = []
     monkeypatch.setattr(update_cmd, "_begin_update_receipt_and_plan", lambda _a: None)
@@ -146,7 +146,7 @@ def _patch_cmd_update_harness(monkeypatch: pytest.MonkeyPatch, *, is_fork: bool 
     monkeypatch.setattr(update_cmd, "_pause_gateways_for_update", lambda _o: None)
     monkeypatch.setattr(hermes_main, "_resume_windows_gateways_after_update", lambda _t: None)
     monkeypatch.setattr(update_cmd, "_resume_paused_gateways_at_exit", lambda *_a, **_k: None)
-    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_k: (False, ["git"], is_fork))
+    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_k: (False, ["git"]))
     monkeypatch.setattr(hermes_main, "_resolve_update_branch", lambda _a: "main")
     monkeypatch.setattr(update_cmd._check, "select_apply_target", lambda *_a, **_k: ("origin/main", None, False, None))
     monkeypatch.setattr(update_cmd._check, "report_pack_tidy", lambda _r: None)
@@ -183,19 +183,20 @@ def _run_update(capsys: pytest.CaptureFixture[str]) -> tuple[int | str | None, d
 
 def test_consecutive_fork_updates_preserve_detached_head(tmp_path, monkeypatch, capsys):
     env = _setup_fork_fixture(tmp_path, monkeypatch)
-    completed, plans = _patch_cmd_update_harness(monkeypatch, is_fork=True)
+    completed, plans = _patch_cmd_update_harness(monkeypatch)
 
     # Run 1: starts detached at v2, main=v1 (incompatible), origin/main=v3, upstream/main=v4.
     code1, _r1, _out1 = _run_update(capsys)
     assert code1 == 0
-    assert _git(env.clone, "rev-parse", "HEAD") == env.v4
+    assert _git(env.clone, "rev-parse", "HEAD") == env.v3
     assert _git(env.clone, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
     assert _git(env.origin, "rev-parse", "refs/heads/main") == env.v3
     assert _git(env.clone, "rev-parse", "refs/heads/main") == env.v1
-    assert completed[-1]["expected_sha"] == env.v4
+    assert completed[-1]["expected_sha"] == env.v3
 
-    # Run 2: unchanged remotes -> preserves detached v4 without arming/checking out v3,
-    # keeps commit_count == 0, exits 0, and never advises `checkout main`.
+    # The user manually advances to a compatible v4. The next update must preserve it.
+    _git(env.clone, "fetch", "-q", "upstream", "main")
+    _git(env.clone, "checkout", "-q", "--detach", env.v4)
     completed.clear()
     plans.clear()
     real_arm = update_cmd_commit.arm_commit_point
@@ -241,7 +242,7 @@ def test_consecutive_fork_updates_preserve_detached_head(tmp_path, monkeypatch, 
     assert completed[-1]["expected_sha"] == env.v4
     assert "Already up to date" in completed[-1]["completion_message"]
 
-    # Run 3: upstream fetch fails -> stays detached at v4 (does not regress to v3), never arms.
+    # An unreachable upstream must have no bearing on the detached install.
     completed.clear()
     plans.clear()
     all_arms: list[str] = []
@@ -250,7 +251,7 @@ def test_consecutive_fork_updates_preserve_detached_head(tmp_path, monkeypatch, 
         mp.setattr(update_cmd_commit, "arm_commit_point", lambda gc, r, tgt, **kw: all_arms.append(tgt) or real_arm(gc, r, tgt, **kw))
         code3, _r3, out3 = _run_update(capsys)
     assert code3 == 0, out3
-    assert plans[-1].commit_count == 0 and not plans[-1].upstream_checked
+    assert plans[-1].commit_count == 0
     assert all_arms == []
     assert "checkout main" not in out3
     assert _git(env.clone, "rev-parse", "HEAD") == env.v4
@@ -258,27 +259,27 @@ def test_consecutive_fork_updates_preserve_detached_head(tmp_path, monkeypatch, 
     assert _git(env.origin, "rev-parse", "refs/heads/main") == env.v3
     assert _git(env.clone, "rev-parse", "refs/heads/main") == env.v1
     assert completed[-1]["expected_sha"] == env.v4
-    assert "official repo not checked" in completed[-1]["completion_message"]
+    assert "Already up to date" in completed[-1]["completion_message"]
 
-    # Run 4: upstream advances to v5 -> advances detached HEAD to v5; origin/main stays v3, main stays v1.
+    # Only when origin advances past the local commit does a new update land.
     completed.clear()
     plans.clear()
-    _git(env.clone, "remote", "set-url", "upstream", str(env.upstream))
     (env.upstream / "note.txt").write_text("v5\n", encoding="utf-8")
     _git(env.upstream, "commit", "-am", "v5 compatible upstream")
     v5 = _git(env.upstream, "rev-parse", "HEAD")
+    _git(env.origin, "fetch", "-q", str(env.upstream), "main:refs/heads/main")
     code4, _r4, out4 = _run_update(capsys)
     assert code4 == 0, out4
     assert plans[-1].commit_count == 1
     assert _git(env.clone, "rev-parse", "HEAD") == v5
     assert _git(env.clone, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
-    assert _git(env.origin, "rev-parse", "refs/heads/main") == env.v3
+    assert _git(env.origin, "rev-parse", "refs/heads/main") == v5
     assert _git(env.clone, "rev-parse", "refs/heads/main") == env.v1
     assert completed[-1]["expected_sha"] == v5
 
     # Run 5: if preserved HEAD fails _refuse_incompatible_no_move_head before completion, exit 1.
     completed.clear()
-    _git(env.clone, "remote", "set-url", "upstream", str(tmp_path / "missing-upstream.git"))
+    _git(env.origin, "update-ref", "refs/heads/main", env.v3)  # origin rewound, preserved HEAD must be rechecked
     real_refusal = compat.state_compat_refusal_for_git_ref
     v5_calls = 0
 
@@ -404,109 +405,23 @@ def test_detached_fallback_switches_to_pinned_when_preserve_checks_fail(tmp_path
         assert res.returncode == 0 and armed == [env.v3] and _git(env.clone, "rev-parse", "HEAD") == env.v3
 
 
-def test_preserved_detached_head_refuses_incompatible_upstream_without_reset(tmp_path, monkeypatch, capsys):
+def test_detached_head_refuses_incompatible_origin_without_reset(tmp_path, monkeypatch, capsys):
     env = _setup_fork_fixture(tmp_path, monkeypatch)
-    _patch_cmd_update_harness(monkeypatch, is_fork=True)
-    token = {"resume_needed": True}
-    resumed: list[tuple[object, object]] = []
-    monkeypatch.setattr(update_cmd, "_pause_gateways_for_update", lambda _o: token)
-    monkeypatch.setattr(update_cmd, "_resume_paused_gateways_at_exit", lambda tok, req: resumed.append((tok, req)))
-
-    # Run 1 advances detached HEAD to compatible upstream v4 (main stays v1 incompatible, origin stays v3).
+    completed, _ = _patch_cmd_update_harness(monkeypatch)
     assert _run_update(capsys)[0] == 0
-    assert _git(env.clone, "rev-parse", "HEAD") == env.v4
+    assert _git(env.clone, "rev-parse", "HEAD") == env.v3
+    completed.clear()
+    env.pending.unlink(missing_ok=True)  # the harness captured the previous handoff without running it
 
-    # Upstream advances to incompatible v5 (drops viewer_close).
     _write_compat_tree(env.upstream, schema_version=34, features=STATE_FEATURES - {"viewer_close"})
-    (env.upstream / "note.txt").write_text("v5-bad\n", encoding="utf-8")
-    _git(env.upstream, "commit", "-am", "v5 incompatible")
-
-    (env.clone / "note.txt").write_text("stashed-edit\n", encoding="utf-8")
-    _git(env.clone, "stash", "push", "-m", "pre-update-detached")
-    stash_ref = _git(env.clone, "rev-parse", "stash@{0}")
-    real_git_run = update_cmd._git_run
-    real_sync = hermes_main._sync_with_upstream_if_needed
-
-    def _run_with_spy(*, edit_during_fetch: bool, stash: str | None, extra_patch=None):
-        resumed.clear()
-        env.pending.unlink(missing_ok=True)
-        cmds: list[list[str]] = []
-
-        def _spy_git(gc, a, *r, **k):
-            cmds.append(list(a))
-            return real_git_run(gc, a, *r, **k)
-
-        def _sync_wrap(*a, **k):
-            if edit_during_fetch:
-                (env.clone / "note.txt").write_text("intervening-edit\n", encoding="utf-8")
-            return real_sync(*a, **k)
-
-        with monkeypatch.context() as mp:
-            mp.setattr(update_cmd, "_git_run", _spy_git)
-            mp.setattr(hermes_main, "_sync_with_upstream_if_needed", _sync_wrap)
-            mp.setattr(hermes_main, "_stash_local_changes_if_needed", lambda *_a, **_k: stash)
-            if extra_patch is not None:
-                extra_patch(mp)
-            code, receipt, out = _run_update(capsys)
-        return code, receipt, out, cmds
-
-    # 1) Intervening tracked edit during fetch: no reset --hard, edit preserved, autostash parked.
-    code, receipt, out, cmds = _run_with_spy(edit_during_fetch=True, stash=stash_ref)
+    _git(env.upstream, "commit", "-am", "drops viewer_close")
+    _git(env.origin, "fetch", "-q", str(env.upstream), "main:refs/heads/main")
+    (env.clone / "note.txt").write_text("local-edit\n", encoding="utf-8")
+    code, receipt, output = _run_update(capsys)
     assert code == 1 and receipt.get("stop_class") == "incompatible_saved_state"
-    assert "viewer_close" in out and resumed == [(token, None)] and not env.pending.exists()
-    assert not any(c[:1] == ["reset"] for c in cmds), cmds
-    assert (env.clone / "note.txt").read_text(encoding="utf-8") == "intervening-edit\n"
-    assert _git(env.clone, "show", f"{stash_ref}:note.txt") == "stashed-edit"
-    assert "pre-update-detached" in _git(env.clone, "stash", "list")
-    assert _git(env.clone, "rev-parse", "HEAD") == env.v4
+    assert "viewer_close" in output and not completed and not env.pending.exists()
+    assert (env.clone / "note.txt").read_text(encoding="utf-8") == "local-edit\n"
+    assert _git(env.clone, "stash", "list") == ""
+    assert _git(env.clone, "rev-parse", "HEAD") == env.v3
     assert _git(env.clone, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
     assert _git(env.clone, "rev-parse", "refs/heads/main") == env.v1
-    assert _git(env.origin, "rev-parse", "refs/heads/main") == env.v3
-
-    # 2) Clean tracked tree: autostash is restored and dropped without running reset --hard.
-    _git(env.clone, "checkout", "--", "note.txt")
-    code, receipt, _out, cmds = _run_with_spy(edit_during_fetch=False, stash=stash_ref)
-    assert code == 1 and receipt.get("stop_class") == "incompatible_saved_state"
-    assert resumed == [(token, None)] and not env.pending.exists()
-    assert not any(c[:1] == ["reset"] for c in cmds), cmds
-    assert (env.clone / "note.txt").read_text(encoding="utf-8") == "stashed-edit\n"
-    assert _git(env.clone, "stash", "list") == ""
-    _git(env.clone, "checkout", "--", "note.txt")
-
-    # 3) Control: if CP0 armed a same-SHA detach (v3 -> v3 when preserve check transiently fails),
-    #    refusing incompatible upstream still skips reset --hard and disarms CP0 obligations.
-    _git(env.clone, "checkout", "-q", "--detach", env.v3)
-    real_refusal = compat.state_compat_refusal_for_git_ref
-    real_arm = update_cmd_commit.arm_commit_point
-    v3_checks = 0
-    armed: list[str] = []
-
-    def _transient_v3_fail(gc, r, ref, **k):
-        nonlocal v3_checks
-        if ref == env.v3:
-            v3_checks += 1
-            if v3_checks == 2:  # 1st is _refuse_before_commit_point, 2nd is _preserved_detached_head
-                return ("state_compat_unverified", "transient")
-        return real_refusal(gc, r, ref, **k)
-
-    def _patch_control3(mp):
-        mp.setattr(compat, "state_compat_refusal_for_git_ref", _transient_v3_fail)
-        mp.setattr(update_cmd_commit, "arm_commit_point", lambda gc, r, tgt, **kw: armed.append(tgt) or real_arm(gc, r, tgt, **kw))
-
-    code, receipt, _out, cmds = _run_with_spy(edit_during_fetch=True, stash=None, extra_patch=_patch_control3)
-    assert code == 1 and receipt.get("stop_class") == "incompatible_saved_state"
-    assert armed == [env.v3] and not env.pending.exists() and not any(c[:1] == ["reset"] for c in cmds), cmds
-    assert (env.clone / "note.txt").read_text(encoding="utf-8") == "intervening-edit\n"
-    assert _git(env.clone, "rev-parse", "HEAD") == env.v3
-    assert _git(env.clone, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
-    _git(env.clone, "checkout", "--", "note.txt")
-
-    # 4) Control: if CP0 actually attached HEAD to compatible main at the same SHA (v3),
-    #    refusing incompatible upstream still rolls HEAD back to detached v3 (not left on main).
-    _git(env.clone, "branch", "-f", "main", env.v3)
-    _git(env.clone, "checkout", "-q", "--detach", env.v3)
-    code, receipt, _out, _cmds = _run_with_spy(edit_during_fetch=False, stash=None)
-    assert code == 1 and receipt.get("stop_class") == "incompatible_saved_state"
-    assert _git(env.clone, "rev-parse", "HEAD") == env.v3
-    assert _git(env.clone, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
-    assert not env.pending.exists()

@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from hermes_cli import main, update_cmd
-from hermes_cli.source_releases import resolve_source_target
+from hermes_cli.source_releases import github_repository, resolve_source_target
 from hermes_cli.update_channel import set_install_channel
 
 # The fixture serves release metadata over loopback; stable's real GitHub path is the subject.
@@ -135,7 +135,7 @@ def test_source_check_and_apply_land_on_selected_release(releases, monkeypatch, 
     monkeypatch.setattr(update_cmd, "_begin_update_receipt_and_plan", lambda *_: None)
     monkeypatch.setattr(main, "_run_pre_update_backup", lambda *_: None)
     monkeypatch.setattr(main, "_pause_windows_gateways_for_update", lambda: None)
-    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (False, ["git"], False))
+    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (False, ["git"]))
     applied = []
     monkeypatch.setattr(update_cmd, "_complete_source_update", lambda request: applied.append(request))
     args = SimpleNamespace(branch=None, channel=None, force_venv=True)
@@ -180,20 +180,19 @@ def test_fork_origin_uses_its_own_published_release_not_the_official_pointer(rel
     assert not any(path.startswith("/releases/") for path in releases.requests)
 
 
-@pytest.mark.parametrize("url, fork", [
-    ("https://x-access-token:abc@github.com/NousResearch/hermes-agent.git", False),
-    ("https://me:ghp_token@github.com/Fixture/hermes-agent", True),
-    ("https://example.com?next=@github.com/NousResearch/hermes-agent", True),
+@pytest.mark.parametrize("url, repository", [
+    ("https://x-access-token:abc@github.com/NousResearch/hermes-agent.git", "NousResearch/hermes-agent"),
+    ("https://me:ghp_token@github.com/Fixture/hermes-agent", "Fixture/hermes-agent"),
+    ("https://example.com?next=@github.com/NousResearch/hermes-agent", None),
 ])
-def test_token_in_origin_url_does_not_change_fork_detection(url, fork):
-    from hermes_cli.update_cmd_git import _is_fork
-
-    assert _is_fork(url) is fork
+def test_token_in_origin_url_does_not_change_repository_identity(url, repository):
+    assert github_repository(url) == repository
 
 
 def test_zip_fallback_keeps_selected_repository_and_commit(releases, monkeypatch):
     from hermes_cli import update_cmd_zip
 
+    git(releases.root, "remote", "set-url", "origin", "https://github.com/Fixture/hermes-agent.git")
     seen = []
     monkeypatch.setattr(update_cmd_zip, "_abort_zip_update_if_dirty_tree", lambda: None)
     class DownloadBoundary(Exception):
@@ -208,6 +207,14 @@ def test_zip_fallback_keeps_selected_repository_and_commit(releases, monkeypatch
             target_repository="Fixture/hermes-agent", completion_request={})
     assert seen == [(f"https://github.com/Fixture/hermes-agent/archive/{releases.commits[2]}.zip",
                      releases.commits[2])]
+
+    git(releases.root, "remote", "set-url", "origin", "git@github.com:Different/source.git")
+    with pytest.raises(SystemExit) as refused:
+        update_cmd_zip._update_via_zip(
+            SimpleNamespace(branch=None), target_sha=releases.commits[2],
+            target_repository="Fixture/hermes-agent", completion_request={})
+    assert refused.value.code == 1
+    assert len(seen) == 1
 
 
 def test_main_check_still_uses_branch_without_release_requests(releases, capsys):
@@ -263,7 +270,7 @@ def test_default_stable_only_moves_forward_until_the_channel_is_chosen(releases,
     monkeypatch.setattr(update_cmd, "_begin_update_receipt_and_plan", lambda *_: None)
     monkeypatch.setattr(main, "_run_pre_update_backup", lambda *_: None)
     monkeypatch.setattr(main, "_pause_windows_gateways_for_update", lambda: None)
-    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (False, ["git"], False))
+    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (False, ["git"]))
     monkeypatch.setattr(update_cmd, "_complete_source_update", lambda request: None)
     # The Desktop passes the channel its check reported; naming the default is not a choice.
     update_cmd._cmd_update_impl(SimpleNamespace(branch=None, channel="stable", force_venv=True), False)

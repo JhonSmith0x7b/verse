@@ -262,6 +262,7 @@ function Set-GitRedirect {
     # serve.git publishes commits on main, not releases: HEAD's installer would otherwise
     # install the latest stable release its tags name. Older installers ignore the variable.
     $env:HERMES_INSTALL_CHANNEL = 'main'
+    $env:HERMES_REPO_URL = $RepoUrlHttps
 
     # check it worked
     $actualGitUrl = Invoke-Git @("-C", $RepoRoot, "remote", "get-url", "origin")
@@ -269,15 +270,8 @@ function Set-GitRedirect {
     Write-Host "  git URL redirect via GIT_CONFIG_GLOBAL=$gitCfg"
     Write-Host "    $RepoUrlHttps -> $fileUrl"
 
-    # shim git and make 'git remote get-url origin' report the actual HA upstream
-
-    # insteadOf is transparent for transport but `git remote get-url origin` gives you the
-    # replacement, so _get_origin_url() sees file://$SERVE_REPO and _is_fork() would return true.
-    # we check for the arguments "remote get-url origin" in order in any position
-    # to allow for e.g. -c with some config being passed.
-    # if we didn't do this, we'd need the  .skip_upstream_prompt file to prevent a hang in headless,"add the
-    # official repo as upstream?" prompt would hang a headless run. But we don't anymore :D
-
+    # Older updaters offer to add upstream when get-url reports the
+    # file:// transport. The shim keeps their view of the official origin.
     # The dispatch-time capture, not PATH: a fresh-machine leg has already
     # stripped git from PATH by the time stage re-arms the redirect.
     $realGit = $script:RealGitExe
@@ -292,9 +286,8 @@ function Set-GitRedirect {
         # ANY git on PATH (the dev shortcut), so the runner's git -- or the
         # shim below -- would skip pinned-git staging entirely. Take every
         # git.exe directory off PATH and install no shim: the product must
-        # provision its own. The shim's one job (fork detection seeing the
-        # official origin) is covered by .skip_upstream_prompt, same as
-        # routes whose detached updater bypasses the shim.
+        # provision its own. The marker below covers historical updaters
+        # that bypass the shim.
         $kept = @($env:PATH -split ';' | Where-Object { $_ -and -not (Test-Path -LiteralPath (Join-Path $_ 'git.exe')) })
         $env:PATH = $kept -join ';'
         Assert-True (-not (Get-Command git -ErrorAction SilentlyContinue)) "fresh machine: no git resolvable on PATH"
@@ -1593,10 +1586,7 @@ function Invoke-PhaseInstall {
     # update arm can follow any install arm.
     $state = Read-State
     $script:ExpectedDesktop = if ($InstallMethod -eq 'installer-script') { 'absent' } else { 'present' }
-    # Isolated install target for every arm; serve.git's file:// origin
-    # looks like a fork to the updater, whose "add the official repo as
-    # upstream?" prompt would hang a headless run - the marker is the
-    # product's own suppression mechanism.
+    # Isolated install target for every arm.
     $env:HERMES_HOME = $HermesHome
     New-Item -ItemType Directory -Path $HermesHome -Force | Out-Null
     switch ($InstallMethod) {
@@ -1630,8 +1620,8 @@ function Invoke-PhaseUpdate {
         'installer-script+desktop', 'desktop-installer@latest', 'open-app-update', 'hermes-desktop-app-update'
     )) { 'present' } else { 'absent' }
     $env:HERMES_HOME = $HermesHome
-    # Match the POSIX driver's explicit opt-out when a detached updater bypasses
-    # the PATH shim and sees our local transport as a fork.
+    # Historical updaters that bypass the shim can see the file:// origin and
+    # prompt to add upstream on a headless run.
     New-Item -ItemType File -Path (Join-Path $HermesHome ".skip_upstream_prompt") -Force | Out-Null
 
     # The update becomes available the way it does for a real user: the

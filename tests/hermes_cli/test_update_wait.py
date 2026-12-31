@@ -1577,7 +1577,6 @@ def test_already_up_to_date_aborts_when_cancel_won_gate(
         prompt_for_restore=False,
         parked_branch_switched=False,
         switch_block_reason="",
-        upstream_checked=True,
     )
     win_token = {"resume_needed": True, "profiles": {"default": 123}}
 

@@ -61,13 +61,13 @@ def _checkout_behind(tmp_path, origin, monkeypatch, *, shallow):
 def _count(monkeypatch, *, api):
     consulted = []
 
-    def fake_compare(head_sha, target_sha):
-        consulted.append((head_sha, target_sha))
+    def fake_compare(head_sha, target_sha, repository):
+        consulted.append((head_sha, target_sha, repository))
         return api
 
     monkeypatch.setattr(source_check, "_github_compare_behind", fake_compare)
     plan = update_cmd._prepare_checkout_for_update(
-        ["git"], "main", "main", is_fork=False, assume_yes=True, gateway_mode=False,
+        ["git"], "main", "main", assume_yes=True, gateway_mode=False,
         gw_input_fn=input, switch_branch=False, _windows_gateway_resume=None)
     return plan.commit_count, consulted
 
@@ -82,21 +82,31 @@ def test_full_clone_keeps_exact_count_without_the_api(tmp_path, origin, monkeypa
 def test_shallow_count_is_recovered_via_compare_api(tmp_path, origin, monkeypatch):
     """FAIL-BEFORE: the shallow rev-list number was reported as the commit count."""
     clone = _checkout_behind(tmp_path, origin, monkeypatch, shallow=True)
+    _git(clone, "remote", "set-url", "origin", "git@github.com:Fixture/verse.git")
     count, consulted = _count(monkeypatch, api=12)
     assert count == 12
     head = subprocess.run(["git", "rev-parse", "HEAD", "origin/main"], cwd=clone,
                           check=True, capture_output=True, text=True).stdout.split()
-    assert consulted == [tuple(head)]
+    assert consulted == [(*head, "Fixture/verse")]
+
+
+def test_shallow_non_github_origin_keeps_commit_ids_local(tmp_path, origin, monkeypatch):
+    _checkout_behind(tmp_path, origin, monkeypatch, shallow=True)
+    count, consulted = _count(monkeypatch, api=99)
+    assert not consulted
+    assert count == -1
 
 
 def test_shallow_count_offline_is_unknown_not_bogus(tmp_path, origin, monkeypatch):
-    _checkout_behind(tmp_path, origin, monkeypatch, shallow=True)
+    clone = _checkout_behind(tmp_path, origin, monkeypatch, shallow=True)
+    _git(clone, "remote", "set-url", "origin", "https://github.com/Fixture/verse.git")
     count, _ = _count(monkeypatch, api=None)
     assert count == -1
 
 
 def test_shallow_local_ahead_is_up_to_date(tmp_path, origin, monkeypatch):
     """compare says 0 behind (local is ahead): the apply path takes the up-to-date branch."""
-    _checkout_behind(tmp_path, origin, monkeypatch, shallow=True)
+    clone = _checkout_behind(tmp_path, origin, monkeypatch, shallow=True)
+    _git(clone, "remote", "set-url", "origin", "https://github.com/Fixture/verse.git")
     count, _ = _count(monkeypatch, api=0)
     assert count == 0

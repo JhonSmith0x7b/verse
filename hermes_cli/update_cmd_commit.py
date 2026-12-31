@@ -3,7 +3,7 @@
 Before git (or the ZIP swap) writes the first file of the new code, three things are durable:
 
 * the interrupted-pull marker (``.git/hermes-update-pull``) naming the commit git moves to, for EVERY
-  tree move (branch switch, upstream fork pull, the pull itself) so a launch after any exit that left
+  tree move (branch switch or pull) so a launch after any exit that left
   a torn tree puts the old one back (``_early_recovery.restore_interrupted_pull``);
 * the source-completion tail (``venv_sync.arm_completion``) and the host fleet-restart obligation,
   so a kill after the move but before the completion child starts still leaves the tail owed to the
@@ -161,7 +161,7 @@ def disarm_commit_obligations() -> None:
     """Restore both obligations to what this run found: the tree never left its pre-update commit.
 
     Off the commit this run STARTED from nothing is handed back: a failed later move (CP1 refused
-    or failed after the CP0 branch switch, the upstream fork ff after the origin pull) settles on a
+    or failed after the CP0 branch switch) settles on a
     commit that is already new code, so the obligations are owed for THAT head instead of the
     failed move's target, which the checkout does not contain and no restart could discharge.
     """
@@ -215,20 +215,6 @@ def _owe_for(root: Path, sha: str) -> None:
         logger.warning("Could not re-arm the update obligations for %s: %s", sha[:10], exc)
         print(f"  ⚠ Could not record the restart this update still owes for {sha[:10]} ({exc}); "
               "run `hermes gateway restart` once the update is done.", file=sys.stderr)
-
-
-def debt_sha_for_move(pre: str, target: str) -> str:
-    """The commit a fast-forward ``pre`` -> ``target`` arms the obligations for.
-
-    A later move of this run (the upstream sync after the origin pull) owes ``pre``: the commit the
-    earlier move already owes, which every landing of a fast-forward contains, and the fleet
-    discharge holds the gateways to the checkout's actual HEAD whenever it contains the debt. Its
-    failure then needs no retarget write, which could itself fail and leave the debt naming a commit
-    the checkout never reached (review O4). The run's first move owes its ``target``: its failure
-    hands the obligations back whole (``disarm_commit_obligations``).
-    """
-    start = _run_start[1][0] if _run_start is not None else ""
-    return pre if start and pre != start else target
 
 
 def claim_no_move_commit_or_refuse() -> str | None:

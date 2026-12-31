@@ -2,8 +2,7 @@
 
 import subprocess
 from pathlib import Path
-
-import pytest
+from unittest.mock import Mock
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -76,11 +75,11 @@ def test_check_fetch_materialises_tracking_ref_on_narrow_clone(
     monkeypatch.setattr(
         "hermes_cli.update_contract.evaluate_update_admission", lambda root: None
     )
-    monkeypatch.setattr(
-        "hermes_cli.source_check._github_compare_behind", lambda *a, **k: None
-    )
+    compare = Mock(return_value=None)
+    monkeypatch.setattr("hermes_cli.source_check._github_compare_behind", compare)
 
     update_cmd._cmd_update_check("main")
+    compare.assert_not_called()
 
     out = capsys.readouterr().out
     # The fetch now materialises the tracking ref instead of failing.

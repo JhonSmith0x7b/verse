@@ -46,7 +46,7 @@ def build_update_parser(subparsers, *, cmd_update: Callable) -> None:
     )
     update_parser.add_argument(
         "--yes", "-y", action="store_true", default=False,
-        help="Run without blocking on prompts: accepts the config-migration and stash-restore prompts, skips the fork-upstream prompt without adding a remote. API-key entry is skipped; run 'hermes config migrate' separately for those.",
+        help="Run without prompts. Apply config migration and honor the configured policy for local changes. Run 'hermes config migrate' separately to enter API keys.",
     )
     update_parser.add_argument(
         "--keep-stash", action="store_true", default=False,
@@ -92,9 +92,8 @@ def build_update_parser(subparsers, *, cmd_update: Callable) -> None:
         help=(
             "Persist the update channel for THIS install (recorded per "
             "install in config.yaml under update.installs). Names are resolved "
-            "from the release archive, not a built-in list. Official source "
-            "checkouts default to 'stable' (the latest published vX.Y.Z "
-            "release, exact commit); 'main' follows the source branch. "
+            "from the release archive. Verse defaults to 'main' on origin. "
+            "Official Hermes checkouts default to 'stable' (the latest published vX.Y.Z release). "
             "Package channels are baked into their identities."
         ),
     )

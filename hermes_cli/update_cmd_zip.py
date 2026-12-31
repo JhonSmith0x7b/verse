@@ -671,7 +671,21 @@ def _update_via_zip(args, *, had_desktop_app_before_update: bool = False,
     if target_sha is not None and not re.fullmatch(r"[0-9a-f]{40}", target_sha):
         raise ValueError("ZIP update requires an exact full commit SHA")
     ref = target_sha if target_sha is not None else f"refs/heads/{branch}"
-    repository = target_repository or "NousResearch/hermes-agent"
+    from hermes_cli.source_releases import VERSE_REPOSITORY
+    from hermes_cli.update_cmd import _base_git_cmd
+    from hermes_cli.update_cmd_check import github_origin
+
+    root = _m().PROJECT_ROOT
+    if (root / ".git").exists():
+        # An explicit --branch bypasses the release resolver. Re-check the configured
+        # origin here so a failed Git transfer can never swap in a different project.
+        repository = github_origin(_base_git_cmd(), root)
+        if not repository or (target_repository and target_repository.lower() != repository.lower()):
+            print("✗ Cannot verify a matching GitHub origin for the ZIP update. Repair Git and retry.")
+            _record_stop("target_unresolved")
+            sys.exit(1)
+    else:
+        repository = target_repository or VERSE_REPOSITORY
     if (not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository)
             or any(part in (".", "..") for part in repository.split("/"))):
         raise ValueError("ZIP update requires a GitHub owner/repository")

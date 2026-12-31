@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from hermes_cli import main as hermes_main, update_cmd
+from hermes_cli import main as hermes_main, update_cmd, update_custody
 from tests.hermes_cli.test_update_target_identity import git, update_tree
 from datetime import UTC
 
@@ -31,25 +31,25 @@ def test_update_preserves_local_work_and_rescues_orphan_before_reset(
     git(t.clone, '-c', 'commit.gpgsign=false', 'commit', '-qm', 'local history')
     before = git(t.clone, 'rev-parse', 'HEAD')
     (t.clone / 'untracked.txt').write_text('local edit\n', encoding='utf-8')
+    tracked = t.clone / '.gitignore'
+    original_bytes = tracked.read_bytes()
+    tracked.write_bytes(original_bytes + b'# local edit\n')
     t.args.channel, t.args.keep_stash = 'main', keep
-    monkeypatch.setattr(hermes_main, '_sync_with_upstream_if_needed', update_cmd._sync_with_upstream_if_needed)
     monkeypatch.setattr(update_cmd, '_UPDATE_CRITICAL_MODULES', ())
-    original = subprocess.run
+    original = update_custody.run_git
     resets = []
 
-    def fault(command, *args, **kwargs):
+    def fault(git_cmd, command, **kwargs):
         if 'reset' in command and '--hard' in command:
-            refs = original(['git', 'for-each-ref', '--format=%(objectname)',
-                             'refs/hermes-update-backups/'], cwd=t.clone,
-                            check=True, capture_output=True, text=True).stdout.split()
+            refs = git(t.clone, 'for-each-ref', '--format=%(objectname)', 'refs/hermes-update-backups/').split()
             assert refs == ([before] if failure not in {'ref', 'head'} else [])
             resets.append(command)
         if ((failure == 'ref' and 'update-ref' in command and '-d' not in command)
                 or (failure == 'reset' and 'reset' in command and '--hard' in command)):
             return subprocess.CompletedProcess(command, 128, stdout='', stderr='fixture I/O refusal')
-        return original(command, *args, **kwargs)
+        return original(git_cmd, command, **kwargs)
 
-    monkeypatch.setattr(subprocess, 'run', fault)
+    monkeypatch.setattr(update_custody, 'run_git', fault)
     if failure == 'head':
         monkeypatch.setattr(update_cmd, '_capture_head_sha', lambda *_: None)
     if failure == 'reset':
@@ -58,17 +58,18 @@ def test_update_preserves_local_work_and_rescues_orphan_before_reset(
         assert error.value.code == 1
         assert not t.requests
         assert git(t.clone, 'rev-parse', 'HEAD') == before
-        assert not (t.clone / 'untracked.txt').exists()
+        assert tracked.read_bytes() == original_bytes
     else:
         hermes_main.cmd_update(t.args)
         assert len(t.requests) == 1
         assert git(t.clone, 'rev-parse', 'HEAD') == t.newer
-        assert (t.clone / 'untracked.txt').exists() is (not keep)
+        assert tracked.read_bytes() == (original_bytes if keep else original_bytes + b'# local edit\n')
+    assert (t.clone / 'untracked.txt').read_bytes() == b'local edit\n'
     assert len(resets) == 1
     stashes = git(t.clone, 'stash', 'list')
     assert bool(stashes) is (keep or failure == 'reset')
     if stashes:
-        assert git(t.clone, 'show', 'stash@{0}^3:untracked.txt') == 'local edit'
+        assert git(t.clone, 'show', 'stash@{0}:.gitignore').endswith('# local edit')
     output = capsys.readouterr().out
     if failure == 'ref':
         assert 'backup write failed' in output and 'backed up current HEAD' not in output
@@ -212,16 +213,6 @@ def test_unreadable_stash_prompt_keeps_work(tmp_path, monkeypatch, capsys, error
     monkeypatch.setattr('builtins.input', unreadable)
     assert hermes_main._restore_stashed_changes(['git'], tmp_path, 'stash@{0}', prompt_user=True) is False
     assert 'git stash apply stash@{0}' in capsys.readouterr().out
-
-
-def test_unreadable_upstream_prompt_does_not_add_remote(tmp_path, monkeypatch):
-    git(tmp_path, 'init', '-q', '-b', 'main')
-    def unreadable(*_):
-        raise UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid')
-    monkeypatch.setattr('builtins.input', unreadable)
-    monkeypatch.setattr(update_cmd, '_should_skip_upstream_prompt', lambda *_: False)
-    update_cmd._sync_with_upstream_if_needed(['git'], tmp_path)
-    assert not git(tmp_path, 'remote')
 
 
 def test_update_parser_accepts_keep_stash():

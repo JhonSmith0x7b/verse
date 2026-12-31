@@ -796,7 +796,7 @@ def test_local_main_ahead_of_checked_origin_is_verified_before_switch(profile_en
         mp.setattr(update_cmd, "_record_stop", stops.append)
         with pytest.raises(SystemExit) as stopped:
             update_cmd._prepare_checkout_for_update(
-                ["git"], "main", "HEAD", is_fork=False, assume_yes=True, gateway_mode=False,
+                ["git"], "main", "HEAD", assume_yes=True, gateway_mode=False,
                 gw_input_fn=None, switch_branch=False, expected_sha=origin, _windows_gateway_resume=None,
             )
     assert stopped.value.code == 1
@@ -817,7 +817,7 @@ def test_local_main_ahead_of_checked_origin_is_verified_before_switch(profile_en
             update_receipt.begin_update_receipt()
             with pytest.raises(SystemExit) as stash_exit:
                 update_cmd._prepare_checkout_for_update(
-                    ["git"], "main", "HEAD", is_fork=False, assume_yes=True, gateway_mode=False,
+                    ["git"], "main", "HEAD", assume_yes=True, gateway_mode=False,
                     gw_input_fn=None, switch_branch=False, expected_sha=origin, _windows_gateway_resume=None,
                 )
             rpath = update_receipt.finalize_pending_update_receipt(1, "sys.exit(1)")
@@ -841,7 +841,7 @@ def test_local_main_ahead_of_checked_origin_is_verified_before_switch(profile_en
             update_receipt.begin_update_receipt()
             with pytest.raises(SystemExit) as dirty_exit:
                 update_cmd._prepare_checkout_for_update(
-                    ["git"], "main", "HEAD", is_fork=False, assume_yes=True, gateway_mode=False,
+                    ["git"], "main", "HEAD", assume_yes=True, gateway_mode=False,
                     gw_input_fn=None, switch_branch=False, expected_sha=origin, _windows_gateway_resume=None,
                 )
             dirty_rpath = update_receipt.finalize_pending_update_receipt(1, "sys.exit(1)")
@@ -860,7 +860,7 @@ def test_local_main_ahead_of_checked_origin_is_verified_before_switch(profile_en
     _git(repo, "checkout", "-q", "--detach", origin)
     monkeypatch.setattr(hermes_main, "_stash_local_changes_if_needed", lambda *a, **k: None)
     update_cmd._prepare_checkout_for_update(
-        ["git"], "main", "HEAD", is_fork=False, assume_yes=True, gateway_mode=False,
+        ["git"], "main", "HEAD", assume_yes=True, gateway_mode=False,
         gw_input_fn=None, switch_branch=False, expected_sha=origin, _windows_gateway_resume=None,
     )
     assert _git(repo, "rev-parse", "HEAD") == good_local
@@ -1166,28 +1166,17 @@ def test_same_branch_merge_checks_strategy_before_arming(profile_env, tmp_path, 
     assert _git(repo, "rev-parse", "HEAD") == target
 
 
-def test_merge_config_checked_on_branch_switch_detached_and_fork_sync(profile_env, tmp_path, monkeypatch):
-    from hermes_cli.update_cmd_git import UpstreamTargetBroken, _sync_with_upstream_if_needed
-
+def test_merge_config_checked_on_branch_switch_and_detached_head(profile_env, tmp_path, monkeypatch):
     origin = _init_repo(tmp_path / "origin")
     _write_compat_tree(origin)
     _git(origin, "add", ".")
     _git(origin, "commit", "-m", "base")
-    upstream = tmp_path / "upstream"
-    _git(tmp_path, "clone", str(origin), str(upstream))
-    _git(upstream, "config", "user.email", "t@example.invalid")
-    _git(upstream, "config", "user.name", "T")
-    _git(upstream, "config", "commit.gpgsign", "false")
-    (upstream / "note.txt").write_text("up\n", encoding="utf-8")
-    _git(upstream, "add", ".")
-    _git(upstream, "commit", "-m", "upstream compatible")
 
     repo = tmp_path / "repo"
     _git(tmp_path, "clone", str(origin), str(repo))
     _git(repo, "config", "user.email", "t@example.invalid")
     _git(repo, "config", "user.name", "T")
     _git(repo, "config", "commit.gpgsign", "false")
-    _git(repo, "remote", "add", "upstream", str(upstream))
     base = _git(repo, "rev-parse", "HEAD")
     monkeypatch.setattr(hermes_main, "PROJECT_ROOT", repo)
     monkeypatch.setattr(update_cmd_commit, "target_syntax_error", lambda *a, **k: None)
@@ -1229,21 +1218,6 @@ def test_merge_config_checked_on_branch_switch_detached_and_fork_sync(profile_en
             )
     assert detached_exit.value.code == 1 and stops == ["state_compat_unverified"] and not armed
     assert all("branch..mergeOptions" not in a for a in cfg_args)
-
-    # Fork upstream sync refuses before arming when pull.twohead is set (and when current branch cannot be read).
-    _git(repo, "checkout", "-q", "main")
-    with pytest.raises(UpstreamTargetBroken) as up_exc:
-        _sync_with_upstream_if_needed(["git"], repo, assume_yes=True)
-    assert up_exc.value.stop_class == "state_compat_unverified" and not armed
-    assert _git(repo, "rev-parse", "HEAD") == base
-
-    _git(repo, "config", "--unset-all", "pull.twohead")
-    real_git_stdout = update_cmd_git._git_stdout
-    with monkeypatch.context() as mp:
-        mp.setattr(update_cmd_git, "_git_stdout", lambda gc, args, cwd, **kw: None if args[:2] == ["branch", "--show-current"] else real_git_stdout(gc, args, cwd, **kw))
-        with pytest.raises(UpstreamTargetBroken) as branch_err:
-            _sync_with_upstream_if_needed(["git"], repo, assume_yes=True)
-    assert branch_err.value.stop_class == "state_compat_unverified" and not armed
 
 
 def test_switch_skips_behind_incompatible_local_and_refuses_diverged_incompatible(profile_env, tmp_path, monkeypatch):
@@ -1475,7 +1449,7 @@ def test_switch_behind_incompatible_branch_stays_detached_and_safe(profile_env, 
     #    the compatible fast-forward path still switches onto main and advances it to v3.
     _reset_repo()
     plan = update_cmd._prepare_checkout_for_update(
-        ["git"], "main", "HEAD", is_fork=False, assume_yes=True, gateway_mode=False,
+        ["git"], "main", "HEAD", assume_yes=True, gateway_mode=False,
         gw_input_fn=None, switch_branch=False, expected_sha=v3, _windows_gateway_resume=None,
     )
     assert plan.commit_count == 1
@@ -1490,7 +1464,7 @@ def test_switch_behind_incompatible_branch_stays_detached_and_safe(profile_env, 
     _git(repo, "checkout", "-q", "-b", "parked", v2)
     _git(repo, "branch", "-f", "main", v2)
     ff_plan = update_cmd._prepare_checkout_for_update(
-        ["git"], "main", "parked", is_fork=False, assume_yes=True, gateway_mode=False,
+        ["git"], "main", "parked", assume_yes=True, gateway_mode=False,
         gw_input_fn=None, switch_branch=False, expected_sha=v3, _windows_gateway_resume=None,
     )
     assert _git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "main" and _git(repo, "rev-parse", "HEAD") == v2
@@ -1501,26 +1475,6 @@ def test_switch_behind_incompatible_branch_stays_detached_and_safe(profile_env, 
     )
     assert _git(repo, "rev-parse", "HEAD") == v3 and _git(repo, "rev-parse", "refs/heads/main") == v3
     assert _git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "main"
-
-    # 7) Detached fork sync never force-pushes a stale local main to rewind origin/main.
-    bare_origin = tmp_path / "bare-origin.git"
-    _git(tmp_path, "clone", "-q", "--bare", str(origin), str(bare_origin))
-    fork = tmp_path / "fork"
-    _git(tmp_path, "clone", "-q", str(bare_origin), str(fork))
-    _git(fork, "config", "user.email", "t@example.invalid")
-    _git(fork, "config", "user.name", "T")
-    _git(fork, "config", "commit.gpgsign", "false")
-    (fork / "note.txt").write_text("v4\n", encoding="utf-8")
-    _git(fork, "commit", "-qam", "v4 upstream")
-    v4 = _git(fork, "rev-parse", "HEAD")
-    _git(fork, "update-ref", "refs/remotes/upstream/main", v4)
-    _git(fork, "checkout", "-q", "--detach", v4)
-    _git(fork, "branch", "-f", "main", v1)
-    update_cmd_git._push_synced_fork(["git"], fork)
-    assert _git(bare_origin, "rev-parse", "refs/heads/main") == v3
-    _git(fork, "checkout", "-q", "-B", "main", v4)
-    update_cmd_git._push_synced_fork(["git"], fork)
-    assert _git(bare_origin, "rev-parse", "refs/heads/main") == v4
 
 
 @pytest.mark.parametrize("argv", [
@@ -1622,7 +1576,7 @@ def test_no_move_update_refuses_incompatible_local_head_before_completion(profil
     monkeypatch.setattr(update_cmd, "_pause_gateways_for_update", lambda _o: token)
     monkeypatch.setattr(hermes_main, "_resume_windows_gateways_after_update", lambda _t: None)
     monkeypatch.setattr(update_cmd, "_resume_paused_gateways_at_exit", lambda tok, req: resumed.append((tok, req)))
-    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_k: (False, ["git"], False))
+    monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_k: (False, ["git"]))
     monkeypatch.setattr(hermes_main, "_resolve_update_branch", lambda _a: "main")
     monkeypatch.setattr(update_cmd._check, "select_apply_target", lambda *_a, **_k: ("origin/main", None, False, None))
     monkeypatch.setattr(update_cmd._check, "report_pack_tidy", lambda _r: None)
@@ -1799,131 +1753,6 @@ def test_branch_update_pins_checked_commit_against_concurrent_ref_move(profile_e
     res_missing = update_cmd._switch_branch_at_commit_point(["git"], "main", checked_sha, pre=base_sha, stash=None)
     assert res_missing.args is update_cmd._REF_MOVED
     assert _git(clone, "rev-parse", "HEAD") == base_sha
-
-
-def test_fork_upstream_sync_blocks_incompatible_commit_and_propagates_stop_class(
-    profile_env, tmp_path, monkeypatch, capsys
-):
-    from hermes_cli.update_cmd_git import UpstreamTargetBroken, _sync_with_upstream_if_needed
-
-    origin = _init_repo(tmp_path / "origin")
-    _write_compat_tree(origin, schema_version=35, features=STATE_FEATURES)
-    (origin / "tracked.txt").write_text("original\n", encoding="utf-8")
-    _git(origin, "add", ".")
-    _git(origin, "commit", "-m", "base")
-    upstream = tmp_path / "upstream"
-    _git(tmp_path, "clone", str(origin), str(upstream))
-    _git(upstream, "config", "user.email", "t@example.invalid")
-    _git(upstream, "config", "user.name", "T")
-    _git(upstream, "config", "commit.gpgsign", "false")
-    _write_compat_tree(upstream, schema_version=34, features=STATE_FEATURES - {"viewer_close"})
-    _git(upstream, "add", ".")
-    _git(upstream, "commit", "-m", "upstream drops viewer_close")
-    bad_upstream = _git(upstream, "rev-parse", "HEAD")
-
-    clone = tmp_path / "clone"
-    _git(tmp_path, "clone", str(origin), str(clone))
-    _git(clone, "config", "user.email", "t@example.invalid")
-    _git(clone, "config", "user.name", "T")
-    _git(clone, "config", "commit.gpgsign", "false")
-    _git(clone, "remote", "add", "upstream", str(upstream))
-    head = _git(clone, "rev-parse", "HEAD")
-
-    _seed_store(profile_env.hermes_home, markers=("viewer_close",), epochs=1)
-    armed = []
-    monkeypatch.setattr(update_cmd_commit, "target_syntax_error", lambda *a, **k: None)
-    monkeypatch.setattr(update_cmd_commit, "arm_commit_point", lambda *a, **k: armed.append(a) or None)
-
-    with pytest.raises(UpstreamTargetBroken) as exc:
-        _sync_with_upstream_if_needed(["git"], clone, assume_yes=True)
-    assert exc.value.sha == bad_upstream
-    assert exc.value.stop_class == "incompatible_saved_state"
-    assert "viewer_close" in exc.value.error
-    assert armed == []
-    assert _git(clone, "rev-parse", "HEAD") == head
-
-    # Already-current fork (_prepare_checkout_for_update): real refusal path + real autostash
-    # (no mock on _roll_back_broken_update or _restore_stashed_changes).
-    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", clone)
-    (clone / "tracked.txt").write_text("stashed-version\n", encoding="utf-8")
-    _git(clone, "stash", "push", "-m", "pre-update-compat")
-    stash_ref = _git(clone, "rev-parse", "stash@{0}")
-    monkeypatch.setattr(hermes_main, "_stash_local_changes_if_needed", lambda *a, **k: stash_ref)
-    resumed = []
-    token = {"resume_needed": True}
-    monkeypatch.setattr(update_cmd, "_resume_paused_gateways_at_exit", lambda tok, req: resumed.append((tok, req)))
-
-    def _run_early(sync_fn):
-        monkeypatch.setattr(hermes_main, "_sync_with_upstream_if_needed", sync_fn)
-        capsys.readouterr()
-        with update_receipt.update_receipt_scope():
-            update_receipt.begin_update_receipt()
-            with pytest.raises(SystemExit) as early_exit:
-                update_cmd._prepare_checkout_for_update(
-                    ["git"], "main", "main", is_fork=True, assume_yes=True, gateway_mode=False,
-                    gw_input_fn=None, switch_branch=False, target_ref="origin/main", _windows_gateway_resume=token,
-                )
-            rpath = update_receipt.finalize_pending_update_receipt(1, "sys.exit(1)")
-        assert early_exit.value.code == 1 and rpath is not None
-        return json.loads(rpath.read_text(encoding="utf-8")), capsys.readouterr().out
-
-    # 1) Conflicting tracked edit during sync: leave stash parked and preserve the edit (no reset --hard).
-    def _sync_that_edits_then_refuses(*_a, **_k):
-        (clone / "tracked.txt").write_text("edited-during-sync\n", encoding="utf-8")
-        raise exc.value
-
-    dirty_receipt, dirty_out = _run_early(_sync_that_edits_then_refuses)
-    assert (clone / "tracked.txt").read_text(encoding="utf-8") == "edited-during-sync\n"
-    assert _git(clone, "show", f"{stash_ref}:tracked.txt") == "stashed-version"
-    assert "pre-update-compat" in _git(clone, "stash", "list")
-    assert dirty_receipt["stop_class"] == "incompatible_saved_state"
-    assert "viewer_close" in dirty_out
-    assert resumed == [(token, None)]
-    assert _git(clone, "rev-parse", "HEAD") == head
-
-    # 2) Clean tracked tree: real _restore_stashed_changes restores and drops the autostash.
-    _git(clone, "checkout", "--", "tracked.txt")
-    resumed.clear()
-    clean_receipt, _ = _run_early(lambda *_a, **_k: (_ for _ in ()).throw(exc.value))
-    assert (clone / "tracked.txt").read_text(encoding="utf-8") == "stashed-version\n"
-    assert _git(clone, "stash", "list") == ""
-    assert clean_receipt["stop_class"] == "incompatible_saved_state"
-    assert resumed == [(token, None)]
-    _git(clone, "checkout", "--", "tracked.txt")
-
-    # 3) If stash restoration itself rejects and exits with stash_restore_rejected, the compatibility
-    # stop class is still recorded and paused gateways are still resumed.
-    resumed.clear()
-
-    def _reject_restore(*_a, **_k):
-        update_receipt.record_stop_reason("stash_restore_rejected")
-        raise SystemExit(1)
-
-    monkeypatch.setattr(hermes_main, "_restore_stashed_changes", _reject_restore)
-    reject_receipt, _ = _run_early(lambda *_a, **_k: (_ for _ in ()).throw(exc.value))
-    assert reject_receipt["stop_class"] == "incompatible_saved_state"
-    assert resumed == [(token, None)]
-
-    # Late fork sync (_pull_updates): propagates broken.stop_class into _roll_back_broken_update.
-    rolled = []
-    monkeypatch.setattr(
-        update_cmd,
-        "_roll_back_broken_update",
-        lambda *a, **k: (rolled.append((a, k)), (_ for _ in ()).throw(SystemExit(1))),
-    )
-    monkeypatch.setattr(hermes_main, "_sync_with_upstream_if_needed", lambda *a, **k: (_ for _ in ()).throw(exc.value))
-    monkeypatch.setattr(update_cmd._commit, "arm_commit_point", lambda *a, **k: None)
-    monkeypatch.setattr(update_cmd, "_verify_head_after_pull", lambda *a, **k: None)
-    with pytest.raises(SystemExit) as late_exit:
-        update_cmd._pull_updates(
-            ["git"], "main", None, prompt_for_restore=False, gw_input_fn=None,
-            discard_local_changes=False, keep_stash=False, target_ref="origin/main",
-            sync_upstream=True, assume_yes=True,
-        )
-    assert late_exit.value.code == 1
-    assert len(rolled) == 1
-    assert rolled[0][1]["stop_class"] == "incompatible_saved_state"
-    assert "viewer_close" in rolled[0][1]["header"]
 
 
 @pytest.mark.live_system_guard_bypass  # read-only --check-state-compat against isolated temp HERMES_HOME

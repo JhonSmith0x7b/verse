@@ -92,21 +92,21 @@ from hermes_cli.update_cmd_validation import (
     _UPDATE_CRITICAL_MODULES, _critical_module_import_failures,
     _validate_critical_modules_import)
 from hermes_cli.old_updater_deps import (
-    _capture_active_lazy_features, _npm_lockfile_changed, _path_uid,
+    _add_upstream_remote, _capture_active_lazy_features, _has_upstream_remote,
+    _mark_skip_upstream_prompt, _npm_lockfile_changed, _path_uid,
+    _should_skip_upstream_prompt, _sync_with_upstream_if_needed,
     _rebuild_desktop_after_update, _refresh_active_lazy_features,
     _refresh_active_memory_provider_dependencies, _update_node_dependencies,
     _write_update_incomplete_marker)
 from hermes_cli.update_cmd_git import (
-    OFFICIAL_REPO_URL, OFFICIAL_REPO_URLS, SKIP_UPSTREAM_PROMPT_FILE, _ORPHAN_RESCUE_REFS_TO_KEEP,
-    _ORPHAN_RESCUE_REF_MAX_AGE_DAYS, _add_upstream_remote, _assess_parked_branch_switch,
+    _ORPHAN_RESCUE_REFS_TO_KEEP, _ORPHAN_RESCUE_REF_MAX_AGE_DAYS, _assess_parked_branch_switch,
     _branch_head_label, _branch_head_suffix, _classify_fetch_failure, _count_commits_between,
     _damaged_checkout_message, _discard_lockfile_churn, _enclosing_repo_of_checkout, _ensure_non_trampoline_git,
-    _exit_compat_branch_switch, _get_origin_url, _git_is_trampoline, _has_upstream_remote, _is_fork,
-    _local_landing_refusal, _locate_real_git, _mark_skip_upstream_prompt, _normalize_managed_eol, _park_detached_head,
+    _exit_compat_branch_switch, _get_origin_url, _git_is_trampoline,
+    _local_landing_refusal, _locate_real_git, _normalize_managed_eol, _park_detached_head,
     _portable_git_candidates, _print_fetch_failure, _print_parked_branch_kept_notice, _print_parked_branch_skip_warning,
-    _prune_orphan_rescue_refs, _push_synced_fork, _refuse_incompatible_in_place_merge, _refuse_incompatible_no_move_head,
-    _run_branch_switch_attempts, _should_skip_upstream_prompt, _sync_fork_with_upstream, _sync_with_upstream_if_needed,
-    UpstreamTargetBroken)
+    _prune_orphan_rescue_refs, _refuse_incompatible_in_place_merge, _refuse_incompatible_no_move_head,
+    _run_branch_switch_attempts)
 from hermes_cli.update_cmd_maint import (
     _PRE_UPDATE_SNAPSHOT_KEEP, _PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE,
     _checkout_version, _ensure_acp_launcher, _ensure_fhs_path_guard, _finish_dashboard_update_cleanup,
@@ -702,9 +702,9 @@ def _mark_posix_swap_committed(token: dict | None, root: Path) -> None:
 
 def _is_listener_only_pull(
     git_cmd, root: Path, pre_pull_sha: str | None, target_sha: str, *,
-    sync_upstream: bool, in_place_update: bool, auto_stash_ref, pre_sync_sha, rollback_branch,
+    in_place_update: bool, auto_stash_ref, pre_sync_sha, rollback_branch,
 ) -> bool:
-    if (sync_upstream or in_place_update or auto_stash_ref is not None
+    if (in_place_update or auto_stash_ref is not None
             or pre_sync_sha is not None or rollback_branch is not None or not pre_pull_sha):
         return False
     from hermes_cli.update_listener_switch import is_listener_only_commit_move
@@ -863,7 +863,7 @@ def _reconcile_diverged_checkout(git_cmd, branch: str, pre_pull_sha, *, target_r
         _git_run(git_cmd, ["-c", "tag.gpgSign=false", "tag", f"pre-update-{_time.strftime('%Y%m%d-%H%M%S')}"])
         if _git_run(git_cmd, ["merge", "--no-edit", merge_ref]).returncode != 0:
             _git_run(git_cmd, ["merge", "--abort"])
-            print("✗ Merge conflict between local commits and upstream — update stopped, nothing was changed.")
+            print("✗ Merge conflict between local commits and origin — update stopped, nothing was changed.")
             print(f"  Resolve manually: cd {_m().PROJECT_ROOT} && git merge origin/{branch}")
             print("  Then re-run the update. Local work is untouched.")
             _record_stop("merge_conflict")
@@ -924,12 +924,11 @@ def _rollback_if_pulled_syntax_error(git_cmd, pre_pull_sha, *, rollback_branch=N
 
 
 def _roll_back_broken_update(git_cmd, pre_pull_sha, failing_path, syntax_error, *, rollback_branch=None,
-                             header="✗ Pulled code has a syntax error in a critical file:",
-                             _windows_gateway_resume=None, stop_class="syntax_rollback") -> NoReturn:
+                             _windows_gateway_resume=None) -> NoReturn:
     """Restore the checkout to *pre_pull_sha* after a startup file failed the syntax check, then
     ``sys.exit(1)``."""
     print()
-    print(header)
+    print("✗ Pulled code has a syntax error in a critical file:")
     print(f"  {failing_path}")
     # py_compile errors can be multi-line; show enough for the SyntaxError text.
     for line in str(syntax_error).splitlines()[:6] if syntax_error else ():
@@ -995,7 +994,7 @@ def _roll_back_broken_update(git_cmd, pre_pull_sha, failing_path, syntax_error, 
     else:
         print("  Could not capture pre-pull SHA — recover manually with:")
         print(f"    cd {_m().PROJECT_ROOT} && git reflog && git reset --hard <prev-sha>")
-    _record_stop(stop_class)
+    _record_stop("syntax_rollback")
     sys.exit(1)
 
 
@@ -1020,16 +1019,11 @@ def _refuse_unselected_head(git_cmd, target_sha: str, unmoved: str | None) -> No
         sys.exit(1)
 
 
-def _upstream_broken_header(broken) -> str:
-    return broken.error if getattr(broken, "stop_class", None) else f"✗ upstream/main ({broken.sha[:10]}) has a syntax error in a critical file; it was not merged:"
-
-
 def _update_movement_baseline(git_cmd, pre_pull_sha, pre_sync_sha, rollback_branch, target_sha):
-    """Distinguish a branch awaiting repair from an already-applied early sync."""
+    """Distinguish a branch awaiting repair from a switch that already landed on target."""
     if rollback_branch is not None and pre_pull_sha and target_sha:
-        # Target already in the branch => checkout/early sync did the moving (even if its push
-        # failed), so count from pre_sync. Anything else (rc 1, or 128 for an unresolvable SHA)
-        # verifies from the branch tip, so a no-op merge fails loudly instead of passing.
+        # If the switch already landed on the target, measure from the original checkout.
+        # Otherwise verify from the branch tip so a no-op merge fails loudly.
         contains_target = _git_run(
             git_cmd, ["merge-base", "--is-ancestor", target_sha, pre_pull_sha])
         if contains_target.returncode != 0:
@@ -1100,14 +1094,14 @@ def _move_checkout_to(git_cmd, branch, merge_ref, target_sha, pre_pull_sha) -> N
 
 def _pull_updates(
     git_cmd, branch, auto_stash_ref, *, prompt_for_restore, gw_input_fn, discard_local_changes,
-    keep_stash, target_ref=None, pre_sync_sha=None, rollback_branch=None, sync_upstream=False, assume_yes=False,
+    keep_stash, target_ref=None, pre_sync_sha=None, rollback_branch=None,
     in_place_update=False, _windows_gateway_resume=None, expected_sha=None):
     """Fast-forward onto ``origin/<branch>`` and settle the autostash. Divergence by shape:
     custom branch -> merge, same branch -> rescue ref then reset; a
     post-pull syntax error in a critical file rolls back. Exits on failure; returns the SHA HEAD had to move off."""
     update_succeeded = False
     # Rescue refs must retain the immediate pre-pull tip, even when syntax
-    # rollback needs to cross an earlier upstream sync.
+    # rollback needs to cross an earlier branch switch.
     pre_pull_sha = _capture_head_sha(git_cmd, _m().PROJECT_ROOT)
     # Git moves the tree file by file and HEAD last: if this process dies in between, the next launch
     # of any entry point finds this marker and puts the old tree back (_early_recovery). The target is
@@ -1137,7 +1131,7 @@ def _pull_updates(
         # The commit point: the tail, the fleet restart and the marker are durable BEFORE git writes.
         if _is_listener_only_pull(
             git_cmd, _m().PROJECT_ROOT, pre_pull_sha, target_sha,
-            sync_upstream=sync_upstream, in_place_update=in_place_update,
+            in_place_update=in_place_update,
             auto_stash_ref=auto_stash_ref, pre_sync_sha=pre_sync_sha, rollback_branch=rollback_branch,
         ):
             refused = _commit.arm_commit_point(git_cmd, _m().PROJECT_ROOT, target_sha, listener_only=True,
@@ -1167,24 +1161,6 @@ def _pull_updates(
                 _commit.owe_restore_of(_m().PROJECT_ROOT, pre_pull_sha)
             raise
         pull_marker.unlink(missing_ok=True)  # git exited 0: the tree is whole at the target
-        if sync_upstream:
-            # Do not let a second mutation hide a failed origin merge or move an
-            # unexpected branch. Keep local edits parked through the final check.
-            _verify_head_after_pull(
-                git_cmd, branch, movement_baseline, in_place_update=in_place_update,
-                _windows_gateway_resume=_windows_gateway_resume)
-            try:
-                _m()._sync_with_upstream_if_needed(
-                    git_cmd, _m().PROJECT_ROOT, assume_yes=assume_yes, input_fn=gw_input_fn,
-                    checkout_move=_moves_for(_windows_gateway_resume))
-            except UpstreamTargetBroken as broken:  # refused before its move: the update rolls back
-                _verify_head_after_pull(  # never reset an unexpected branch's ref onto pre
-                    git_cmd, branch, movement_baseline, in_place_update=in_place_update,
-                    _windows_gateway_resume=_windows_gateway_resume)
-                stop = getattr(broken, "stop_class", None)
-                _roll_back_broken_update(git_cmd, pre_sync_sha or pre_pull_sha, broken.path, "" if stop else broken.error,
-                                         rollback_branch=rollback_branch, header=_upstream_broken_header(broken),
-                                         _windows_gateway_resume=_windows_gateway_resume, stop_class=stop or "syntax_rollback")
         # Refuse an unexpected branch before syntax rollback can reset its ref.
         _verify_head_after_pull(
             git_cmd, branch, movement_baseline, in_place_update=in_place_update,
@@ -1192,9 +1168,6 @@ def _pull_updates(
         _rollback_if_pulled_syntax_error(
             git_cmd, pre_sync_sha or pre_pull_sha, rollback_branch=rollback_branch,
             _windows_gateway_resume=_windows_gateway_resume)
-        if sync_upstream:
-            # Only a validated update is published to the fork (#97052 sync, after the commit point).
-            _push_synced_fork(git_cmd, _m().PROJECT_ROOT)
         update_succeeded = True
     finally:
         if auto_stash_ref is not None:
@@ -1321,7 +1294,6 @@ class _CheckoutPlan:
     parked_branch_switched: bool
     prompt_for_restore: bool
     switch_block_reason: str | None
-    upstream_checked: bool
     pre_sync_sha: str | None = None
     rollback_branch: str | None = None
     # The switch changed the running code with no new commits to count (commit_count == -1).
@@ -1375,7 +1347,7 @@ def _apply_parked_branch_guard(
 
 
 def _prepare_checkout_for_update(
-    git_cmd, branch, current_branch, *, is_fork, assume_yes, gateway_mode, gw_input_fn,
+    git_cmd, branch, current_branch, *, assume_yes, gateway_mode, gw_input_fn,
     switch_branch, target_ref=None, _windows_gateway_resume, expected_sha=None):
     """Parked-branch guard, land on the target, stash, count new commits. Exits when the
     checkout is unsafe to move or the target is missing. ``commit_count`` is 0 when up to
@@ -1397,15 +1369,14 @@ def _prepare_checkout_for_update(
         # Before the stash: its refs/stash would contain HEAD until it is dropped.
         _park_detached_head(git_cmd, _m().PROJECT_ROOT, branch)
     # A local terminal answers "keep local changes?" before anything moves (declining discards,
-    # so nothing is stashed); a no-op update never asks. Forks stay unscoped: the upstream sync
-    # lands on a ref fetched only later.
+    # so nothing is stashed); a no-op update never asks.
     prompt_for_restore = not assume_yes and (gateway_mode or (sys.stdin.isatty() and sys.stdout.isatty()))
     ask_first = prompt_for_restore and not gateway_mode and (
         (not release_tag and not in_place_update and current_branch != branch)
         or _target_would_move_head(git_cmd, _m().PROJECT_ROOT, target_ref))
     auto_stash_ref = _m()._stash_local_changes_if_needed(
         git_cmd, _m().PROJECT_ROOT, checkout_move=_moves_for(_windows_gateway_resume), ask_first=ask_first,
-        untracked_targets=() if is_fork else (target_ref, f"origin/{branch}", f"refs/heads/{branch}"))
+        untracked_targets=(target_ref, f"origin/{branch}", f"refs/heads/{branch}"))
     moved_from_sha = None
     rollback_branch = None
     if not release_tag and not in_place_update and current_branch != branch:
@@ -1431,7 +1402,7 @@ def _prepare_checkout_for_update(
         return _CheckoutPlan(
             auto_stash_ref=auto_stash_ref, commit_count=0 if head_sha == target_ref else -1,
             in_place_update=True, parked_branch_switched=False,
-            prompt_for_restore=prompt_for_restore, switch_block_reason=None, upstream_checked=True)
+            prompt_for_restore=prompt_for_restore, switch_block_reason=None)
 
     # On shallow checkouts `rev-list --count` can report the entire remote ancestry. The
     # zero/nonzero gate is still sound; treat the shallow NUMBER as unknown and recover it
@@ -1442,8 +1413,7 @@ def _prepare_checkout_for_update(
 
     apply_is_shallow = _is_shallow_checkout(git_cmd)
     if commit_count > 0 and apply_is_shallow:
-        from hermes_cli.source_check import _github_compare_behind
-        counted = _github_compare_behind(*_tip_shas(git_cmd, target_ref, base))
+        counted = _check.origin_behind_count(git_cmd, _m().PROJECT_ROOT, *_tip_shas(git_cmd, target_ref, base))
         # counted == 0 means local-ahead: falls through to the up-to-date path.
         commit_count = counted if counted is not None else -1
 
@@ -1456,40 +1426,10 @@ def _prepare_checkout_for_update(
             commit_count = -1
             switched_without_new_commits = True
 
-    # A fork can match origin yet trail upstream, so the sync can move HEAD with
-    # commit_count == 0; detect that BEFORE the no-update return so deps, restarts AND the
-    # fleet matrix still run (it used to live in the early-return branch and verified nothing).
-    # The sync can therefore advance HEAD even though the origin comparison found no commits. Detect that
-    # BEFORE taking the no-update return so dependency refreshes, gateway restarts, AND the fleet version
-    # matrix still run for the pulled code (#73108 — previously the sync lived inside the commit_count == 0
-    # branch, which returns immediately after: an update that pulled hundreds of upstream commits printed
-    # "Already up to date!" and verified nothing). Non-fork checkouts have no upstream question: origin IS
-    # the official repo, so "Already up to date!" is fully verified there.
-    upstream_checked = True
-    if commit_count == 0 and is_fork and branch == "main" and not release_tag:
-        pre_sync_sha = _capture_head_sha(git_cmd, _m().PROJECT_ROOT)
-        try:
-            upstream_checked = _m()._sync_with_upstream_if_needed(
-                git_cmd, _m().PROJECT_ROOT, assume_yes=assume_yes, input_fn=gw_input_fn,
-                checkout_move=_moves_for(_windows_gateway_resume))
-        except UpstreamTargetBroken as broken:
-            from hermes_cli.update_cmd_git import _refuse_early_upstream_broken
-            _refuse_early_upstream_broken(
-                git_cmd, broken, auto_stash_ref=auto_stash_ref, gw_input_fn=gw_input_fn, pre_sync_sha=pre_sync_sha,
-                moved_from_sha=moved_from_sha, rollback_branch=rollback_branch,
-                _windows_gateway_resume=_windows_gateway_resume)
-        post_sync_sha = _capture_head_sha(git_cmd, _m().PROJECT_ROOT)
-        if pre_sync_sha and post_sync_sha and pre_sync_sha != post_sync_sha:
-            synced_count = _count_commits_between(
-                git_cmd, _m().PROJECT_ROOT, pre_sync_sha, post_sync_sha)
-            # HEAD moving is proof of an update even if the count can't be read.
-            commit_count = max(1, synced_count)
-            moved_from_sha = moved_from_sha or pre_sync_sha
-
     return _CheckoutPlan(
         auto_stash_ref=auto_stash_ref, commit_count=commit_count, in_place_update=in_place_update,
         parked_branch_switched=parked_branch_switched, prompt_for_restore=prompt_for_restore,
-        switch_block_reason=switch_block_reason, upstream_checked=upstream_checked,
+        switch_block_reason=switch_block_reason,
         pre_sync_sha=moved_from_sha, rollback_branch=rollback_branch,
         switched_without_new_commits=switched_without_new_commits)
 
@@ -1583,15 +1523,14 @@ def _record_update_initiator() -> None:
             _completion_receipt.record_fact("initiator", "desktop")
 
 
-def _prepare_git_command(*, checkout_move=None) -> tuple[bool, list, bool]:
-    """Return ``(use_zip_update, git_cmd, is_fork)``; ``sys.exit(1)`` when not a git repo
+def _prepare_git_command(*, checkout_move=None) -> tuple[bool, list]:
+    """Return ``(use_zip_update, git_cmd)``; ``sys.exit(1)`` when not a git repo
     on a non-Windows host (Windows falls back to ZIP: broken git file I/O, AV, NTFS filters).
     *checkout_move* binds the churn cleanups' file writes to the paused gateways' tree gate."""
     git_dir = _m().PROJECT_ROOT / ".git"
     use_zip_update = not git_dir.exists()
     if use_zip_update and sys.platform != "win32":
-        print("✗ Not a git repository. Please reinstall:")
-        print("  curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash")
+        print("✗ Not a git repository. Reinstall from your chosen source repository.")
         _record_stop("not_git_checkout")
         sys.exit(1)
 
@@ -1621,14 +1560,7 @@ def _prepare_git_command(*, checkout_move=None) -> tuple[bool, list, bool]:
     _discard_lockfile_churn(git_cmd, _m().PROJECT_ROOT, checkout_move=checkout_move)
     _normalize_managed_eol(git_cmd, _m().PROJECT_ROOT, checkout_move=checkout_move)
 
-    origin_url = _m()._get_origin_url(git_cmd, _m().PROJECT_ROOT)
-    is_fork = _is_fork(origin_url)
-
-    if is_fork:
-        print("⚠ Updating from fork:")
-        print(f"  {origin_url}")
-        print()
-    return use_zip_update, git_cmd, is_fork
+    return use_zip_update, git_cmd
 
 
 def _verify_head_after_pull(
@@ -1752,9 +1684,7 @@ def _finish_already_up_to_date(
         # Same code, same host obligation: an SHA-less arm would REPLACE the standing record
         # (and its restarted proof), so a sibling profile's no-op update re-kills the multiplexer.
         completion_request["expected_sha"] = _capture_head_sha(git_cmd, _m().PROJECT_ROOT) or ""
-        completion_request["completion_message"] = held_message or (
-            "✓ Already up to date!" if _plan.upstream_checked
-            else "✓ Up to date with your fork (official repo not checked).")
+        completion_request["completion_message"] = held_message or "✓ Already up to date!"
     if refused := _commit.claim_no_move_commit_or_refuse():
         print(f"✗ {refused}.")
         _record_stop("commit_point_refused")
@@ -1877,7 +1807,7 @@ def _cmd_update_impl(args, gateway_mode: bool):
         or _m()._desktop_dist_exists(desktop_dir)
         or bool(_m()._installed_desktop_apps()))
 
-    use_zip_update, git_cmd, is_fork = _prepare_git_command(checkout_move=_moves_for(_windows_gateway_resume))
+    use_zip_update, git_cmd = _prepare_git_command(checkout_move=_moves_for(_windows_gateway_resume))
 
     completion_request = _source_completion_request(
         opts, _pre_update_plan, pre_update_snapshot_id, _windows_gateway_resume,
@@ -1959,7 +1889,7 @@ def _cmd_update_impl(args, gateway_mode: bool):
                 held_message = f"✓ Holding at this build until a newer {channel} release ships."
         checked_sha = _refuse_before_commit_point(git_cmd, target_ref, _windows_gateway_resume)
         _plan = _prepare_checkout_for_update(
-            git_cmd, branch, current_branch, is_fork=is_fork, assume_yes=assume_yes, gateway_mode=gateway_mode,
+            git_cmd, branch, current_branch, assume_yes=assume_yes, gateway_mode=gateway_mode,
             gw_input_fn=gw_input_fn, switch_branch=opts.switch_branch, target_ref=target_ref,
             _windows_gateway_resume=_windows_gateway_resume, expected_sha=checked_sha)
         commit_count = _plan.commit_count
@@ -1986,7 +1916,6 @@ def _cmd_update_impl(args, gateway_mode: bool):
             git_cmd, branch, _plan.auto_stash_ref, prompt_for_restore=_plan.prompt_for_restore, gw_input_fn=gw_input_fn,
             discard_local_changes=opts.discard_local_changes, keep_stash=opts.keep_stash, target_ref=target_ref,
             pre_sync_sha=_plan.pre_sync_sha, rollback_branch=_plan.rollback_branch,
-            sync_upstream=is_fork and branch == "main" and not release_sha, assume_yes=assume_yes,
             in_place_update=_plan.in_place_update, _windows_gateway_resume=_windows_gateway_resume,
             expected_sha=completion_request.get("expected_sha") or checked_sha)
         _apply_pulled_update(git_cmd, branch, movement_baseline, _plan,

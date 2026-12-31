@@ -1,6 +1,6 @@
 """The paused gateways' tree gate for the update's checkout-writing steps (Windows pause, #132338).
 
-``_checkout_move`` binds one git step (switch, merge, reset, upstream sync, rollback, stash, churn
+``_checkout_move`` binds one git step (switch, merge, reset, rollback, stash, churn
 cleanup) to the pause record BEFORE git writes a file; ``update_cmd`` re-exports these names.
 """
 
@@ -11,7 +11,7 @@ from hermes_cli import update_pause_record as _pause_record
 
 @contextmanager
 def _checkout_move(token, *targets, paths=(), revert=False):
-    """Run one checkout-writing git step (switch, merge, reset, upstream sync, rollback, stash) with
+    """Run one checkout-writing git step (switch, merge, reset, rollback, stash) with
     the paused gateways' tree gate bound to it BEFORE git writes a file: the commit(s) it can move
     to and the tracked *paths* it rewrites in place (stash push/apply, ``reset --hard``,
     ``checkout -- <paths>``; *revert*: every tracked change it finds, put back to HEAD), on a

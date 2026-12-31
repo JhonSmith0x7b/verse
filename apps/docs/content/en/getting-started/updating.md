@@ -31,7 +31,12 @@ For a managed source installation:
 hermes update
 ```
 
-A source checkout of the official repository tracks the **stable** channel: the
+The Verse installer follows `JhonSmith0x7b/verse` on `main` by default. Both
+`hermes update --check` and `hermes update` use the checkout's `origin`. The
+updater never adds a remote, fetches or merges from `upstream`, or pushes to
+your repository. You can keep `upstream` for manual development work.
+
+A source checkout of the official Hermes repository tracks the **stable** channel: the
 latest published `vX.Y.Z` GitHub release (never a draft, prerelease or canary tag),
 checked out at its exact commit. `hermes update` and the Desktop update button move
 only from one release to the next, never commit by commit. Forks and mirrors keep
@@ -53,18 +58,17 @@ pins the checkout to the exact release commit, even when that is older; the
 Desktop names that move as a rollback to the release, and `hermes update --check`
 says the checkout is newer, instead of announcing a new update.
 
-The installers (`install.sh`, `install.ps1` and Hermes-Setup) put a new install
-on the latest stable release too. Re-running one over an install that never
-chose a channel moves it onto that release only when the release descends from
-its checkout. Any other checkout (one that followed `main`, or one already past
-the release) stays where it is, and `hermes update` decides that move: it refuses
-a release that predates the session stores the checkout already uses. Over an
-install that chose a channel other than `main`, a rerun keeps its checkout where
-it is: only `hermes update` moves it.
-To install the tip of `main` instead, pass `--channel main` (`-Channel main`
-for `install.ps1`, or set `HERMES_INSTALL_CHANNEL=main` before an
-`irm | iex` one-liner); the installer saves that choice the way
-`hermes update --set-channel main` does. An explicit `--commit` pin still applies.
+Rerunning the Verse source installer keeps the existing `origin` unless you set
+`HERMES_REPO_URL`. On an official Hermes checkout with no recorded channel,
+the installer moves to the latest stable release only if that release descends
+from the installed commit. Otherwise it leaves the checkout in place for
+`hermes update` to check session compatibility. A previously chosen channel
+other than `main` also leaves the checkout in place on a rerun.
+
+To explicitly select `main`, pass `--channel main` on POSIX or `-Channel main`
+on Windows, or set `HERMES_INSTALL_CHANNEL=main`. The installer saves an
+explicit choice just like `hermes update --set-channel main`. An explicit
+`--commit` pin still applies.
 Windows Store, MSIX and bundled desktop installs are unaffected; their channel
 is baked into the package (see below).
 
@@ -355,8 +359,8 @@ On Windows, a Desktop reopened during packaging is stopped again immediately bef
 
 Run the installer again to repair it. It moves the damaged checkout aside as `hermes-agent.broken-<timestamp>` (nothing is deleted) and clones fresh; your config, sessions and other data live outside the checkout and are kept. The error prints the exact command for your checkout. For the default location it is:
 
-- Linux / macOS / WSL2: `curl -fsSL https://hermesagent.com/install.sh | bash`
-- Windows (PowerShell): `iex (irm https://hermesagent.com/install.ps1)`
+- Linux / macOS / WSL2: `curl -fsSL https://raw.githubusercontent.com/JhonSmith0x7b/verse/main/scripts/install.sh | bash`
+- Windows (PowerShell): `iex (irm https://raw.githubusercontent.com/JhonSmith0x7b/verse/main/scripts/install.ps1)`
 
 A checkout installed somewhere else needs its directory passed again (`bash -s -- --dir <path>` on Linux/macOS, `-InstallDir <path>` on Windows), as in the printed command; without it the installer repairs the default location instead.
 
@@ -476,7 +480,7 @@ hermes update --branch release-candidate
 hermes update --check --branch experimental   # preview behindness only
 ```
 
-If your local checkout is on a different branch, Hermes auto-stashes any uncommitted work, switches HEAD to the target branch, and then pulls. Branches that don't exist locally are auto-tracked from `origin/<name>` (`git checkout -B <name> origin/<name>`). Branches that don't exist anywhere fail cleanly — your stashed changes are restored before exit so you're never stranded in a weird state. The `main`-only fork-upstream sync logic is automatically skipped on non-`main` branches.
+If your local checkout is on a different branch, Hermes auto-stashes any uncommitted work, switches HEAD to the target branch, and then pulls. Branches that don't exist locally are auto-tracked from `origin/<name>` (`git checkout -B <name> origin/<name>`). Branches that don't exist anywhere fail cleanly — your stashed changes are restored before exit so you're never stranded in a weird state. The selected branch is fetched from `origin`.
 
 ### Checkout parked on a feature branch
 
@@ -525,12 +529,12 @@ You can pass `--keep-stash` to a terminal `hermes update` too if you want the sa
 
 ### Unattended updates: `--yes`
 
-`hermes update --yes` (or `-y`) runs without stopping at any prompt, which is what you want for a script or a cron job. It applies the config migration (skipping API-key entry; run `hermes config migrate` afterwards to fill those in), skips the fork-upstream prompt without adding a remote, and handles local source changes the same way as a non-interactive update: `updates.non_interactive_local_changes` decides whether they are restored or discarded.
+`hermes update --yes` (or `-y`) runs without stopping at any prompt, which is what you want for a script or a cron job. It applies the config migration and honors `updates.non_interactive_local_changes` when restoring or discarding local changes. Run `hermes config migrate` afterwards to enter API keys.
 
 ### Preview-only: `hermes update --check`
 
 `hermes update --check` compares the checkout with the selected channel's
-target (the latest stable release by default, `origin/main` on the main channel)
+target (`origin/main` by default for Verse)
 without applying code, installing dependencies, or restarting gateways. The
 comparison can fetch Git metadata; it is not a promise of zero filesystem writes.
 Package-owned installs report their external update method.

@@ -20,7 +20,7 @@ set -u
 # hygiene can't break the locked sync the way it used to before pm owned it.
 export UV_NO_CONFIG=1
 
-REPO_URL="${HERMES_REPO_URL:-https://github.com/NousResearch/hermes-agent.git}"
+REPO_URL="${HERMES_REPO_URL:-https://github.com/JhonSmith0x7b/verse.git}"
 BRANCH="main"
 INSTALL_COMMIT=""
 # The update channel to install: stable (the latest published release, the default for the
@@ -81,9 +81,9 @@ while [ $# -gt 0 ]; do
             echo "                  [--skip-browser] [--skip-computer-use]"
             echo "                  [--install-gateway-service | --no-gateway-service]"
             echo
-            echo "  --channel       stable (default): the latest published release, then release"
-            echo "                  to release. main: every commit. Also HERMES_INSTALL_CHANNEL;"
-            echo "                  an explicit choice is saved like 'hermes update --set-channel'."
+            echo "  --channel       main (Verse default) follows every commit. stable follows the"
+            echo "                  latest release. You can also set HERMES_INSTALL_CHANNEL."
+            echo "                  An explicit choice is saved like 'hermes update --set-channel'."
             echo "  --skip-browser  Do not install the browser (Chromium). Alias: --no-playwright."
             echo "                  Remembered by later installs and 'hermes update';"
             echo "                  undo with 'hermes pm install chromium'."
@@ -731,26 +731,33 @@ chosen_channel() {
         }' "$config" | grep -E '^[a-z0-9]+(-[a-z0-9]+)*$' || :
 }
 
-# Forks and mirrors publish no official releases; they keep following their branch, as
-# hermes_cli.update_channel.default_channel decides.
-is_official_repo() {
-    printf '%s' "$1" | tr '[:upper:]' '[:lower:]' \
-        | grep -Eq '^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)nousresearch/hermes-agent(\.git)?/?$'
-}
+# Use just the GitHub owner and name, never credentials or local mirror URLs.
+github_repository() (
+    local github='^(https://([^@/?#[:space:]\\]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9_-]+/[A-Za-z0-9_.-]+)/?$'
+    shopt -s nocasematch
+    if [[ "$1" =~ $github ]]; then
+        local repo="${BASH_REMATCH[3]%.[gG][iI][tT]}"
+        case "$repo" in */|*/.|*/..) return 0 ;; esac
+        printf '%s' "$repo"
+    fi
+)
 
 # The latest published stable release (vX.Y.Z), the release `hermes update` resolves for the
 # stable channel. github.com's /releases/latest redirect answers when the API quota is spent, and
 # origin's highest vX.Y.Z tag (final tags are pushed by the publication run) when github.com's web
 # endpoints are unreachable but git is not. $1 is the origin URL. Prints nothing when none answers.
 latest_stable_release() {
-    local tag
-    tag="$(curl -fsSL --connect-timeout 5 --max-time 20 -H 'Accept: application/vnd.github+json' \
-        https://api.github.com/repos/NousResearch/hermes-agent/releases/latest 2>/dev/null \
-        | sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
-    if ! valid_stable_tag "$tag"; then
-        tag="$(curl -fsSI --connect-timeout 5 --max-time 20 \
-            https://github.com/NousResearch/hermes-agent/releases/latest 2>/dev/null \
-            | tr -d '\r' | sed -n 's#^[Ll]ocation:.*/releases/tag/\([^/]*\)$#\1#p' | tail -n 1)"
+    local tag="" repo
+    repo="$(github_repository "$1")"
+    if [ -n "$repo" ]; then
+        tag="$(curl -fsSL --connect-timeout 5 --max-time 20 -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/$repo/releases/latest" 2>/dev/null \
+            | sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+        if ! valid_stable_tag "$tag"; then
+            tag="$(curl -fsSI --connect-timeout 5 --max-time 20 \
+                "https://github.com/$repo/releases/latest" 2>/dev/null \
+                | tr -d '\r' | sed -n 's#^[Ll]ocation:.*/releases/tag/\([^/]*\)$#\1#p' | tail -n 1)"
+        fi
     fi
     if ! valid_stable_tag "$tag"; then
         tag="$(git ls-remote --tags --refs "$1" 'refs/tags/v*' 2>/dev/null | sed 's#.*refs/tags/##' \
@@ -771,7 +778,8 @@ stable_target() {
     case "$CHANNEL" in
         main) return 0 ;;
         stable) ;;
-        *) [ "$BRANCH" = main ] && is_official_repo "$1" || return 0 ;;
+        *) [ "$BRANCH" = main ] || return 0
+           [ "$(github_repository "$1" | tr '[:upper:]' '[:lower:]')" = nousresearch/hermes-agent ] || return 0 ;;
     esac
     local release
     release="$(latest_stable_release "$1")"

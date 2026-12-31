@@ -21,11 +21,11 @@ arm_source_redirect() {
   export GIT_CONFIG_GLOBAL="$cfg"
   # serve.git publishes commits on main, not releases: HEAD's installer would otherwise
   # install the latest stable release its tags name. Older installers ignore the variable.
-  export HERMES_INSTALL_CHANNEL=main
+  export HERMES_INSTALL_CHANNEL=main HERMES_REPO_URL="$https"
   [ "$(git -C "$repo" remote get-url origin)" = "file://$serve" ] \
     || fail 'git URL redirect did not reach the staged repository'
 
-  # Transport is local, but fork detection must still see the official origin.
+  # Historical updaters need to see the official origin even with local transport.
   mkdir -p "$shim"
   cat > "$shim/git" <<EOF
 #!/usr/bin/env bash
