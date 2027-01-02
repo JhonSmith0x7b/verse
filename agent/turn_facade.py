@@ -14,6 +14,7 @@ from typing import Any, Generator, Iterator, List, Optional
 from agent.activity_tracking import reset_local_activity_labels
 from agent.interrupt_control import unbind_execution_thread
 from agent.lazy_forward import forward as _forward
+from agent.verse_policy import bind_write_policy
 from terminal_backends.terminal_scope import bind_terminal_task
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
@@ -208,7 +209,7 @@ class TurnFacadeMixin:
             # Use the builder's turn label, not skill/memory write provenance. An ordinary turn
             # masks any inherited fork context, while a fork worker already owns its binding.
             with (bind_detached_fork_origin(getattr(self, "_turn_origin", None) or ""),
-                  bind_subagent_parent(self), scoped_runtime_main({}), track_in_interrupt_scope(self),
+                  bind_subagent_parent(self), bind_write_policy(self), scoped_runtime_main({}), track_in_interrupt_scope(self),
                   bind_session_data_use(data_use_requirement(conversation_history)),
                   bind_terminal_task(effective_task_id)):
                 try:

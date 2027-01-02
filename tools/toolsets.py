@@ -15,6 +15,7 @@ import logging
 import os
 from typing import Dict, Iterable, List, Any, Set, Optional, Tuple
 
+from agent.verse_policy import SkillWritePolicy, get_write_policy
 from hermes_cli.config import get_env_value
 from hermes_cli.platforms import PLATFORMS as _PLATFORMS_REGISTRY
 from hermes_cli.toolset_scope import (
@@ -532,7 +533,8 @@ def agent_tool_drops(agent: Any) -> frozenset:
     """Tool names *agent* never carries, whatever its toolsets resolved to: the side-agent drops and
     the toolsets its session platform does not get. Applied at load, MCP refresh and prefix restore."""
     from tools.connectors.turn import side_agent_tool_drops
-    return side_agent_tool_drops(agent) | session_platform_tool_drops(getattr(agent, "platform", None))
+    drops = side_agent_tool_drops(agent) | session_platform_tool_drops(getattr(agent, "platform", None))
+    return drops | {"skill_manage"} if get_write_policy(agent) is SkillWritePolicy.DISABLED else drops
 
 
 def notebook_definition(td: dict[str, Any]) -> dict[str, Any]:

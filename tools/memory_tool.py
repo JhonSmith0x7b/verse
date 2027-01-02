@@ -12,6 +12,7 @@ from pathlib import Path
 from hermes_constants import get_hermes_home
 from typing import Dict, Any, List, Optional, Tuple
 
+from agent.verse_policy import SkillWritePolicy, current_write_policy
 from utils import is_truthy_value
 from tools.registry import no_cache_check_fn
 
@@ -400,31 +401,44 @@ def apply_memory_pending(payload: dict[str, Any], store: MemoryStore) -> dict[st
                                      payload.get("matched_entry"))
 
 
-MEMORY_SCHEMA: dict[str, Any] = {
-    "name": "memory",
-    "description": (
-        "Save durable facts to persistent memory that survive across sessions. Memory is "
-        "injected into every future turn, so keep entries compact and high-signal.\n\n"
+def _memory_description(automatic: bool) -> str:
+    operations = (
         "HOW: make ALL your changes to one target in ONE call via an 'operations' array (each "
         "item: {action, content?, old_text?}). The batch applies atomically and the char limit is "
         "checked only on the FINAL result — so a single call can remove/patch stale entries "
         "to free room AND add new ones, even when an add alone would overflow. The response "
         "reports current/limit chars and confirms completion; one batch call finishes the "
         "update, so don't repeat it.\n\n"
+    )
+    budget = (
+        "IF FULL: an add is rejected with the current entries shown. Reissue as ONE batch that "
+        "removes or shortens enough stale entries and adds the new one together.\n\n"
+        "TARGETS: 'user' = who the user is (name, role, preferences, style). 'memory' = your "
+        "notes (environment, conventions, tool quirks, lessons)."
+    )
+    if not automatic:
+        return "Edit persistent memory. " + operations + budget
+    return (
+        "Save durable facts to persistent memory that survive across sessions. Memory is "
+        "injected into every future turn, so keep entries compact and high-signal.\n\n"
+    ) + operations + (
         "WHEN: only for facts that apply to EVERY session regardless of task: who the user "
         "is, stable environment facts, standing conventions with no task home. Anything "
         "learned while doing a task (procedures, pitfalls, and the user's preferences and "
         "corrections for that kind of work) belongs in the task's skill via skill_manage, "
         "where it loads only when relevant; memory is injected into every turn and must "
         "stay small.\n\n"
-        "IF FULL: an add is rejected with the current entries shown. Reissue as ONE batch that "
-        "removes or shortens enough stale entries and adds the new one together.\n\n"
-        "TARGETS: 'user' = who the user is (name, role, preferences, style). 'memory' = your "
-        "notes (environment, conventions, tool quirks, lessons).\n\n"
+    ) + budget + (
+        "\n\n"
         "SKIP: trivial/obvious info, easily re-discovered facts, raw data dumps, task progress, "
         "completed-work logs, temporary TODO state (use session_search for those). Reusable "
         "procedures belong in a skill, not memory."
-    ),
+    )
+
+
+MEMORY_SCHEMA: dict[str, Any] = {
+    "name": "memory",
+    "description": _memory_description(automatic=True),
     # Each field is advertised once, inside operations[]. The handler still ACCEPTS the
     # top-level single-op shape (action/content/old_text) and the new_text alias: models
     # drift and older transcripts replay them.
@@ -483,7 +497,8 @@ def _build_memory_schema_overrides() -> dict[str, Any]:
     _memory_surface_flags.set(None)
     targets = [t for t, on in zip(("memory", "user"), flags) if on]
     parameters = copy.deepcopy(MEMORY_SCHEMA["parameters"])
-    target_schema, description = parameters["properties"]["target"], MEMORY_SCHEMA["description"]
+    target_schema = parameters["properties"]["target"]
+    description = _memory_description(current_write_policy() is SkillWritePolicy.AUTOMATIC)
     target_schema["enum"] = targets
     if narrowed := _SINGLE_TARGET_TEXT.get(tuple(targets)):
         target_schema["description"], replacement = narrowed

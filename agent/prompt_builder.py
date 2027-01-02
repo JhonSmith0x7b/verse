@@ -28,6 +28,7 @@ from hermes_constants import (
 from home_retirement import per_home
 
 from agent.cache_bounds import publish_lru
+from agent.verse_policy import MEMORY_GUIDANCE as CONCISE_MEMORY_GUIDANCE, SkillWritePolicy
 from agent.model_guidance.follow_through import FOLLOW_THROUGH_GUIDANCE, FOLLOW_THROUGH_MODELS
 from agent.model_metadata import CHARS_PER_TOKEN
 from agent.runtime_cwd import resolve_agent_cwd
@@ -253,10 +254,14 @@ HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS = (
 # Keep the every-session memory scope even when task knowledge cannot be saved as a skill.
 def build_memory_guidance(
     memory_enabled: bool = True, profile_enabled: bool = True, *, skill_manage_available: bool = True,
+    write_policy: SkillWritePolicy = SkillWritePolicy.AUTOMATIC,
 ) -> str:
     """Adapt store and skill-write guidance without widening what belongs in memory."""
     if not memory_enabled and not profile_enabled:
         return ""
+    if write_policy is not SkillWritePolicy.AUTOMATIC:
+        return CONCISE_MEMORY_GUIDANCE if memory_enabled else (
+            "Remember durable user facts and preferences with target='user'. Never target='memory'.")
     if memory_enabled:
         frame = (
             "You have persistent memory, carried across sessions and loaded "
@@ -301,10 +306,6 @@ SESSION_SEARCH_GUIDANCE = (
     "context exists, use session_search to recall it before asking them to repeat themselves."
 )
 
-# The opening sentence is worded deliberately: Anthropic's server-side filter rejected the previous phrasing
-# ("After completing a complex task (5+ tool calls)... save the approach as a skill...") on subscription OAuth
-# credentials, surfacing as a billing-shaped HTTP 400. If you rewrite it, re-verify with a subscription OAuth
-# token — sk-ant-api keys do not hit the filter.
 # Anthropic's server-side content filter rejects the previous phrasing ("After completing a complex task (5+
 # tool calls), fixing a tricky error, or discovering a non-trivial workflow, save the approach as a skill
 # with skill_manage so you can reuse it next time.") on subscription OAuth credentials, and surfaces that
@@ -1293,7 +1294,7 @@ def _current_session_platform_hint() -> str:
 def build_skills_system_prompt(
     available_tools: set[str] | None = None, available_toolsets: set[str] | None = None,
     compact_categories: frozenset[str] | None = None, skills_dir_override: Path | None = None,
-    include_gateway_guides: bool = False,
+    include_gateway_guides: bool = False, coach_writes: bool = True,
 ) -> str:
     """Compact skill index for the system prompt.
 
@@ -1320,7 +1321,7 @@ def build_skills_system_prompt(
         if not skills_dir.exists() and not extra_roots:
             return ""
         return _build_skills_system_prompt_inner(
-            skills_dir, extra_roots, available_tools, available_toolsets, compact_categories, include_gateway_guides)
+            skills_dir, extra_roots, available_tools, available_toolsets, compact_categories, include_gateway_guides, coach_writes)
     finally:
         if _home_token is not None:
             reset_hermes_home_override(_home_token)
@@ -1442,6 +1443,7 @@ def _index_label(name: Optional[str]) -> Optional[str]:
 def _render_skills_index(
     skills_by_category: dict[str, list[tuple[str, str]]],
     compact_categories: frozenset[str] | None, available_tools: set[str] | None, unloadable: list[str] = (),
+    coach_writes: bool = True,
 ) -> str:
     """Render the ## Skills block; "" when there is nothing to list. *unloadable* names (different skills
     sharing a name AND relative path within one tier — one root or several) get a rename note instead of a row skill_view would refuse."""
@@ -1494,11 +1496,10 @@ def _render_skills_index(
         "Skills also encode the user's preferred approach, conventions, and quality standards for tasks like "
         "code review, planning, and testing — load them even for tasks you already know how to do, because "
         "the skill defines how it should be done here.\n"
-        "If a skill has issues, fix it with skill_manage(action='patch').\n"
-        "After difficult/iterative tasks, offer to save as a skill. If a skill you loaded was missing steps, "
-        "had wrong commands, or needed pitfalls you discovered, update it before finishing.\n"
-        "\n"
-        "<available_skills>\n"
+        + ("If a skill has issues, fix it with skill_manage(action='patch').\n"
+           "After difficult/iterative tasks, offer to save as a skill. If a skill you loaded was missing steps, "
+           "had wrong commands, or needed pitfalls you discovered, update it before finishing.\n" if coach_writes else "")
+        + "\n<available_skills>\n"
         + "\n".join(index_lines) + "\n"
         "</available_skills>\n\n"
         "Only proceed without loading a skill if genuinely none are relevant to the task."
@@ -1514,6 +1515,7 @@ def _oneshot_prompt_variant() -> bool:
 def _build_skills_system_prompt_inner(
     skills_dir: Path, extra_roots: list[tuple[int, Path]], available_tools: set[str] | None,
     available_toolsets: set[str] | None, compact_categories: frozenset[str] | None, include_gateway_guides: bool = False,
+    coach_writes: bool = True,
 ) -> str:
     # The resolved platform is part of the key: per-platform disabled-skill lists need distinct cache entries.
     _platform_hint = _current_session_platform_hint()
@@ -1541,7 +1543,7 @@ def _build_skills_system_prompt_inner(
         tuple(sorted(str(ts) for ts in (available_toolsets or set()))),
         _platform_hint, tuple(sorted(disabled)), tuple(sorted(notices.items())), list_version(skills_dir.parent),
         tuple(sorted(compact_categories or ())),
-        _oneshot_prompt_variant(), tuple(plugin_rows), tuple(gateway_rows), get_skill_desc_limit(),
+        _oneshot_prompt_variant(), tuple(plugin_rows), tuple(gateway_rows), get_skill_desc_limit(), coach_writes,
     )
     # App presence, flat <name>.md files and runtime environments are not in the key. An index with an app-gated
     # row (any tier) or a name that needed _fallback_path is re-derived on every build; one with
@@ -1647,7 +1649,7 @@ def _build_skills_system_prompt_inner(
             logger.debug("Could not write skills prompt snapshot: %s", e)
 
     unloadable = sorted({e["name"] for e in visible_entries if not e["load_name"] and _index_label(e["name"])})
-    result = _render_skills_index(skills_by_category, compact_categories, available_tools, unloadable)
+    result = _render_skills_index(skills_by_category, compact_categories, available_tools, unloadable, coach_writes)
     app_gated = any(entry.get("requires_apps") for entry, _ in rows)
     if not consistent:
         logger.debug("Skills changed while the index was built; not caching it")

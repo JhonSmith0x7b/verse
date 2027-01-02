@@ -25,6 +25,7 @@ from agent.prompt_cache_scope import conversation_id, resolve_prompt_cache_scope
 from agent.review_signals import before_memory_trigger
 from agent.thread_scoped_output import thread_scoped_silence
 from agent.turn_surface_tools import request_tools
+from agent.verse_policy import SkillWritePolicy, get_write_policy
 
 logger = logging.getLogger(__name__)
 
@@ -1413,16 +1414,22 @@ def _run_review_fork(
     st.review_agent, _rt, _routed = build_cache_parity_fork(
         agent, task_cfg, max_iterations=_REVIEW_MAX_ITERATIONS)
     st.review_agent._review_attended = explicit
-    skip_skills = not explicit and _plugin_skips_skill_review(agent, st.review_agent, _routed, review_memory)
+    # A memory-triggered review still inherits skill_manage. Gate dispatch even when
+    # skill nudges are off, preserving the parent's cached tools and the plugin hook.
+    policy = get_write_policy(agent)
+    skip_skills = policy is SkillWritePolicy.DISABLED if explicit else (
+        _plugin_skips_skill_review(agent, st.review_agent, _routed, review_memory)
+        or policy is not SkillWritePolicy.AUTOMATIC
+    )
     if skip_skills and (not review_memory or prompt is _SHORT_CHAT_REVIEW_PROMPT):
         # Skill-only automatic review vetoed (memory only joined a short chat's): no provider request is ever made.
-        logger.info("Background skill review skipped by a pre_background_review plugin hook (model %s/%s)",
+        logger.info("Background skill review skipped by policy or plugin (model %s/%s)",
                     getattr(st.review_agent, "provider", None), getattr(st.review_agent, "model", None))
         _release_fork_clients(st.review_agent)
         st.review_agent = None
         finish_background_review_run(agent, review_run)
         return
-    if skip_skills:
+    if skip_skills and not explicit:  # /refine already selected its prompt before appending the user's focus
         prompt = getattr(agent, "_MEMORY_REVIEW_PROMPT", _MEMORY_REVIEW_PROMPT)
     _track_review_fork(agent, st.review_agent, register=True)
     from hermes_cli.plugins import set_thread_tool_whitelist, clear_thread_tool_whitelist
@@ -1619,6 +1626,9 @@ def spawn_background_review_thread(
     request as native parts; callers check it first with :func:`check_review_media`."""
     if task_cfg is None:
         task_cfg = _background_review_task_config()
+    # Keep /refine's focus even when the agent can only review memory.
+    if explicit and get_write_policy(agent) is SkillWritePolicy.DISABLED:
+        review_skills = False
     # Per-agent overrides (agent._MEMORY_REVIEW_PROMPT etc.) keep working.
     name = _PROMPT_NAME_BY_SCOPE[(review_memory, review_skills)]
     prompt = getattr(agent, name, globals()[name])

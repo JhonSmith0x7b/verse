@@ -151,6 +151,60 @@ def test_a_readable_record_with_nothing_locked_stays_writable(locked_home):
     assert command_refusal(f"echo x > {record}", str(locked_home)) is None
 
 
+@pytest.mark.parametrize("policy", ["automatic", "explicit", "disabled", "typo"])
+def test_write_policy_precedes_staging_and_preserves_user_approvals(locked_home, policy):
+    from tools.skill_manager_tool import apply_skill_pending, registry
+
+    (locked_home / "config.yaml").write_text(
+        json.dumps({"skills": {"write_policy": policy, "write_approval": True}}), encoding="utf-8")
+    op = {"action": "patch", "name": "free-skill", "old_string": "body", "new_string": "manually updated"}
+    content = "---\nname: example\ndescription: Use when testing writes.\n---\n# Example\n"
+    create = {"action": "create", "name": "example", "content": content}
+    for request in (op, {"operations": [create]}):
+        result = json.loads(registry.dispatch("skill_manage", request))
+        if policy in {"disabled", "typo"}:
+            assert result["success"] is False and "skills.write_policy" in result["error"], result
+            assert not list((locked_home / "pending/skills").glob("*.json"))
+        else:
+            assert result["staged"], result
+    assert not (locked_home / "skills/example").exists()
+    # The user's own approval of an outstanding proposal is still an editor operation.
+    assert json.loads(apply_skill_pending(op))["success"]
+    assert "manually updated" in (locked_home / "skills/ops/free-skill/SKILL.md").read_text()
+
+
+def test_disabled_guards_skill_roots_without_locks_and_leaves_other_work_alone(tmp_path, monkeypatch):
+    from tools.builtin.files.tool import patch_tool, write_file_tool
+    from tools.skill_lock import command_refusal
+
+    home, project, external = tmp_path / "profile", tmp_path / "project", tmp_path / "external"
+    home.mkdir()
+    (project / ".git").mkdir(parents=True)
+    external.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("TERMINAL_CWD", str(project))
+    monkeypatch.chdir(project)
+    (home / "config.yaml").write_text(json.dumps({"skills": {
+        "write_policy": "disabled", "create_dir": "mine", "external_dirs": [str(external)],
+        "trusted_project_dirs": [str(project)],
+    }}), encoding="utf-8")
+    for root in (home / "skills", home / "mine", external, project / ".agents/skills"):
+        target = root / "new/SKILL.md"
+        assert "skills.write_policy" in json.loads(write_file_tool(str(target), "text"))["error"]
+        assert not target.exists()
+        assert command_refusal(f'echo x > "{target}"', str(project))
+        assert not command_refusal(f'cat "{target}"', str(project))
+    md = external / "demo/SKILL.md"
+    md.parent.mkdir()
+    md.write_text("original\n", encoding="utf-8")
+    refused = json.loads(patch_tool(path=str(md), old_string="original", new_string="changed"))
+    assert "skills.write_policy" in refused["error"]
+    assert md.read_text() == "original\n"
+    assert "error" not in json.loads(write_file_tool(str(project / "notes.md"), "notes\n"))
+    assert not command_refusal("git add notes.md", str(project))
+    assert command_refusal("git restore .agents/skills/demo/SKILL.md", str(project))
+
+
 def test_usage_bumps_never_save_over_a_damaged_lock_record(unreadable_record):
     """Telemetry on a damaged record is dropped instead of rewriting it from {}, which would erase
     every lock and turn the fail-closed refusal into "nothing is locked" on the next skill_view."""

@@ -1271,8 +1271,10 @@ def _repair_prompts_lacks_skill_safety(record) -> bool:
     # Skill Safety Rule moved to compaction carries that heading, under whichever opening line it was built with.
     from agent.compaction.attempt import SKILL_SAFETY_HEADING
     from agent.prompt_builder import SKILLS_GUIDANCE
+    from agent.verse_policy import EXPLICIT_GUIDANCE, READ_ONLY_GUIDANCE
     prompt = (record.system_prompt or "").strip()
-    return bool(prompt and SKILLS_GUIDANCE not in prompt and SKILL_SAFETY_HEADING not in prompt)
+    markers = (SKILLS_GUIDANCE, EXPLICIT_GUIDANCE, READ_ONLY_GUIDANCE, SKILL_SAFETY_HEADING)
+    return bool(prompt and not any(marker in prompt for marker in markers))
 
 
 def _cmd_repair_prompts(args, *, persistence=None):

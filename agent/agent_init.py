@@ -44,6 +44,7 @@ from agent.agent_init_memory_provider import _memory_provider_init_kwargs, resol
 from agent.agent_init_session import _publish_session_id, stand_in_interface
 from agent.think_scrubber import StreamingThinkScrubber
 from agent.tool_guardrails import ToolCallGuardrailConfig, ToolCallGuardrailController
+from agent.verse_policy import bind_write_policy, configured_policy, skill_review_interval
 from hermes_cli.config import DEFAULT_CONFIG, cfg_get
 from hermes_cli.model_normalize import startup_model
 from hermes_cli.route_identity import normalize_route_base_url, provider_bound_base_url
@@ -1171,10 +1172,7 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
 
 
 def _apply_agent_section(agent, _agent_cfg):
-    # Skills config: nudge interval for skill creation reminders
-    agent._skill_nudge_interval = 10
-    with suppress(Exception):
-        agent._skill_nudge_interval = int(_agent_cfg.get("skills", {}).get("creation_nudge_interval", 10))
+    agent._skill_nudge_interval = skill_review_interval(agent, _agent_cfg)
 
     _agent_section = _cfg_dict(_agent_cfg, "agent")
     agent.budget_warning_ratio = normalize_budget_warning_ratio(
@@ -2051,14 +2049,6 @@ def init_agent(
     _set_defaults(agent, _STREAM_STATE)
     _build_client(agent, api_key, base_url, fallback_model)
     _init_fallback_chain(agent, fallback_model)
-    _load_tools(agent, enabled_toolsets, disabled_toolsets)
-    persistence = persistence if persistence is not None else stand_in_interface(session_db)
-    _init_session_state(
-        agent, session_id, session_db, parent_session_id, reasoning_config, max_tokens,
-        checkpoints_enabled, checkpoint_max_snapshots, checkpoint_max_total_size_mb, checkpoint_max_file_size_mb,
-        persistence=persistence)
-    bind_child_identity(agent, child_identity)  # before memory, bind_host and on_session_start read it
-
     # Load config once for memory, skills, and compression sections
     try:
         from hermes_cli.config import load_config_readonly as _load_agent_config
@@ -2075,6 +2065,15 @@ def init_agent(
         )
         _agent_cfg = {}
 
+    agent._skill_write_policy = configured_policy(_agent_cfg, platform)
+    with bind_write_policy(agent):
+        _load_tools(agent, enabled_toolsets, disabled_toolsets)
+    persistence = persistence if persistence is not None else stand_in_interface(session_db)
+    _init_session_state(
+        agent, session_id, session_db, parent_session_id, reasoning_config, max_tokens,
+        checkpoints_enabled, checkpoint_max_snapshots, checkpoint_max_total_size_mb, checkpoint_max_file_size_mb,
+        persistence=persistence)
+    bind_child_identity(agent, child_identity)  # before memory, bind_host and on_session_start read it
     _apply_display_config(agent, _agent_cfg, platform)
     _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=memory_manager)
     _apply_agent_section(agent, _agent_cfg)

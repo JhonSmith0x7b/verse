@@ -12,6 +12,7 @@ import types
 
 from tools import schemas as tool_schemas
 from agent import tool_snapshot as mcp_tool_agent
+from agent.verse_policy import SkillWritePolicy, bind_write_policy
 
 PINNED = ["terminal", "file", "code_execution"]
 
@@ -29,6 +30,21 @@ def _pin(toolsets):
 
 def _by_name(tools):
     return {t["function"]["name"]: t for t in tools}
+
+
+def test_read_only_agent_cannot_restore_or_rediscover_a_pinned_skill_writer():
+    pin = _pin(["skills"])
+    assert "skill_manage" in _by_name(pin["tools"])
+    resumed = _agent(["skills"])
+    resumed._skill_write_policy = SkillWritePolicy.DISABLED
+    with bind_write_policy(resumed):
+        mcp_tool_agent.restore_agent_tool_prefix(resumed, pin)
+        catalog = tool_schemas.get_tool_definitions(
+            enabled_toolsets=["skills"], quiet_mode=True, skip_tool_search_assembly=True)
+    for tools in (resumed.tools, catalog):
+        assert "skill_view" in _by_name(tools)
+        assert "skill_manage" not in _by_name(tools)
+    assert "skill_manage" in _by_name(_agent(["skills"]).tools)
 
 
 def test_a_narrowed_resume_stops_naming_the_tools_it_dropped():

@@ -1196,6 +1196,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `skills.tier1_advisory` | `true` |  |  | [Skills System](../user-guide/features/skills.md) |
 | `skills.trusted_project_dirs` | empty |  |  | [Skills System](../user-guide/features/skills.md) |
 | `skills.write_approval` | `false` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `skills.write_policy` | `"automatic"` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 
 ## slack [#slack]
 

@@ -72,6 +72,72 @@ def server():
         yield running
 
 
+def _policy_agent(server, policy, *, memory_interval=10):
+    from run_agent import AIAgent
+
+    home = Path(os.environ["HERMES_HOME"])
+    (home / "config.yaml").write_text(yaml.safe_dump({
+        "skills": {"write_policy": policy, "creation_nudge_interval": 7},
+        "memory": {"nudge_interval": memory_interval},
+        "auxiliary": {"background_review": {"enabled": True}, "title_generation": {"enabled": False}},
+    }), encoding="utf-8")
+    return AIAgent(api_key="k", base_url=server.base_url, model="fake-model", quiet_mode=True,
+                   skip_context_files=True, enabled_toolsets=["memory", "skills"], platform="cli")
+
+
+@pytest.mark.parametrize("policy", ["automatic", "explicit", "disabled"])
+def test_policy_keeps_skill_discovery_and_only_coaches_automatic_writes(server, policy):
+    home = Path(os.environ["HERMES_HOME"])
+    skill = home / "skills" / "release-checks" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: release-checks\ndescription: Check release readiness.\n---\nRun tests.\n")
+    agent = _policy_agent(server, policy)
+    if policy == "explicit":
+        server.push(ToolCall("skill_manage", {"operations": [{
+            "action": "create", "name": "release-report",
+            "content": "---\nname: release-report\ndescription: Summarize a release.\n---\nList the changes.\n",
+        }]}))
+    server.push(Text("done"))
+    agent.run_conversation("Create a release-report skill." if policy == "explicit" else "Check the release.")
+    request = server.main_requests()[0]
+    prompt = json.dumps(request["messages"])
+    tools = {t["function"]["name"]: t["function"] for t in request["tools"]}
+    assert "release-checks" in prompt and "skill_view" in tools
+    assert ("skill_manage" in tools) == (policy != "disabled")
+    assert agent._skill_nudge_interval == (7 if policy == "automatic" else 0)
+    assert prompt.count("only upon explicit user request") == int(policy == "explicit")
+    assert ("Skills are read-only" in prompt) == (policy == "disabled")
+    assert ("record it with skill_manage" in prompt) == (policy == "automatic")
+    assert ("offer to save as a skill" in prompt) == (policy == "automatic")
+    assert ("skill_manage" in tools["memory"]["description"]) == (policy == "automatic")
+    if policy == "explicit":
+        assert "procedural memory" not in tools["skill_manage"]["description"]
+        assert (home / "skills" / "release-report" / "SKILL.md").is_file()
+
+
+def test_explicit_memory_review_can_save_a_fact_but_cannot_create_a_skill(server):
+    home = Path(os.environ["HERMES_HOME"])
+    agent = _policy_agent(server, "explicit", memory_interval=1)
+    server.push(
+        Text("Understood."),
+        ToolCall("skill_manage", {"operations": [{
+            "action": "create", "name": "unsolicited",
+            "content": "---\nname: unsolicited\ndescription: Format releases.\n---\nList the changes.\n",
+        }]}),
+        ToolCall("memory", {"target": "user", "operations": [{"action": "add", "content": "Prefers short replies."}]}),
+        Text("Saved."),
+    )
+    agent.run_conversation("I always prefer short replies.")
+    for thread in threading.enumerate():
+        if thread.name == "bg-review":
+            thread.join(30)
+    requests = server.main_requests()
+    assert len(requests) == 4
+    assert "Background review denied" in json.dumps(requests[2]["messages"][-1])
+    assert not (home / "skills" / "unsolicited" / "SKILL.md").exists()
+    assert "Prefers short replies." in (home / "memories" / "USER.md").read_text()
+
+
 def test_a_chat_resumed_before_every_turn_is_reviewed_on_the_same_turns_as_one_left_open(server):
     turns = [2, 2, 1, 1, 1, 4, 1]
     resumed = _Chat(server)

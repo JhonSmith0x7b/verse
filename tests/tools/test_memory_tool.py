@@ -402,6 +402,14 @@ class TestMemoryStoreAdd:
         assert "skill_manage" in notes and "personal facts" in notes
         assert "skill_manage" not in profile and "pointer" not in profile and "horten" in profile
 
+    @pytest.mark.parametrize("policy", ["explicit", "disabled"])
+    def test_oversized_notes_do_not_prompt_unrequested_skill_creation(self, store, tmp_path, monkeypatch, policy):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        (tmp_path / "config.yaml").write_text(f"skills:\n  write_policy: {policy}\n", encoding="utf-8")
+        error = store.add("memory", "z" * 501)["error"]
+        assert "skill_manage" not in error and "skill_view" not in error
+        assert "Shorten" in error
+
     def test_only_the_final_batch_state_counts_as_too_long(self, store):
         store.add("memory", "seed")
         long_add = {"action": "add", "content": "draft " + "z" * 495}  # 501 chars

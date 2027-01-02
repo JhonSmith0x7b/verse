@@ -1089,6 +1089,31 @@ When on, any flagged `skill_manage` write surfaces as an approval prompt with th
 
 Writes from the background self-improvement review are always scanned, whatever this setting says: that fork has no `terminal()`, so `skill_manage` is its only way to write a skill. A scan that flags the content, or cannot finish, blocks the write. Approving a staged review write with `/skills approve` runs the same scan.
 
+### Skill write policy in Verse
+
+`skills.write_policy` controls how the agent maintains skills. Start a new conversation after changing it.
+All three modes keep normal skill discovery and loading.
+
+| Value | Foreground agent | Automatic review |
+| --- | --- | --- |
+| `automatic` (default) | Keeps the upstream skill creation and maintenance guidance. | Follows the configured review intervals. |
+| `explicit` | Asks the model to wait for a direct request such as “save this workflow as a skill” or `/learn`. | Keeps memory review and blocks `skill_manage`. |
+| `disabled` | Removes `skill_manage` and uses the existing skill file and local command guards for read-only access. | Keeps memory review and blocks `skill_manage`. |
+
+`explicit` relies on the model to interpret your request. To review changes before they take effect,
+enable `skills.write_approval`. Manual `/refine` can update skills in `explicit` mode.
+The command guards inspect visible write targets and cannot police arbitrary scripts.
+An unrecognized policy value disables agent skill writes. [Curator](./features/curator.md) runs independently.
+
+```yaml
+skills:
+  write_policy: explicit
+  creation_nudge_interval: 0
+  write_approval: false
+curator:
+  enabled: false
+```
+
 ### Write approval for skill writes
 
 Independent of the content scanner above, `skills.write_approval` gates every skill write made through the `skill_manage` tool (create / edit / patch / delete / supporting files) behind your explicit approval — the same approve/deny mechanism as dangerous commands:

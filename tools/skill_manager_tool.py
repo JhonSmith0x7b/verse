@@ -38,8 +38,10 @@ from agent.skill_utils import (
     may_declare_name,
     parse_frontmatter as _parse_frontmatter,
     SKILL_PROMPT_DESC_LIMIT)
+from agent.verse_policy import SkillWritePolicy, current_write_policy
 from tools import skill_ledger, skill_provenance, skill_usage
 from tools.builtin.files.lint import LINTERS_INPROC
+from tools.skill_lock import WRITE_DISABLED_REFUSAL
 from tools.skill_manager_guards import (
     _background_review_delete_guard, _background_review_preflight, _background_review_read_before_write_guard,
     _containing_skills_root, _curator_consolidation_delete_guard, _is_path_redirect, _pinned_guard,
@@ -797,6 +799,8 @@ def _run_write_gate(build_staging):
     ``build_staging(wa) -> (payload, gist)`` runs only when staging. Refuses the write if
     write_approval cannot be imported: whether the user asked to approve skill writes is
     unknown then."""
+    if current_write_policy() is SkillWritePolicy.DISABLED:
+        return tool_error(WRITE_DISABLED_REFUSAL, success=False)
     try:
         from approval import write_approval as wa
     except Exception:
@@ -1010,10 +1014,11 @@ def skill_manage(
 
 # --- OpenAI Function-Calling Schema -------------------------------------------
 
-def _skill_manage_description(desc_limit: int = SKILL_PROMPT_DESC_LIMIT) -> str:
+def _skill_manage_description(desc_limit: int = SKILL_PROMPT_DESC_LIMIT, *, automatic: bool = True) -> str:
+    purpose = ("Create, update or delete skills: your procedural memory for recurring tasks."
+               if automatic else "Create, update or delete reusable skills.")
     return (
-        "Create, update or delete skills: your procedural memory for recurring "
-        "tasks. The operations apply atomically — any failure rolls "
+        f"{purpose} The operations apply atomically — any failure rolls "
         "every touched skill back. Ops: create (lands in "
         "the profile's skills directory or configured skills.create_dir; must precede that skill's other "
         "ops), patch (targeted old_string/new_string fix — preferred), "
@@ -1031,7 +1036,10 @@ def _skill_manage_schema_overrides() -> dict | None:
     """The description's char budget follows the active profile's skills.index_desc_limit. The default
     width keeps the static schema bytes, so an unconfigured install's tools[] never changes."""
     limit = get_skill_desc_limit()
-    return None if limit == SKILL_PROMPT_DESC_LIMIT else {"description": _skill_manage_description(limit)}
+    automatic = current_write_policy() is SkillWritePolicy.AUTOMATIC
+    if automatic and limit == SKILL_PROMPT_DESC_LIMIT:
+        return None
+    return {"description": _skill_manage_description(limit, automatic=automatic)}
 
 
 _NAME = {"type": "string"}

@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import agent.background_review as bg
+from agent.verse_policy import SkillWritePolicy
 from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
 
 
@@ -24,9 +25,11 @@ def _fork():
     )
 
 
-def _drive(hook_results, *, review_memory, explicit=False, task_cfg=None, prompt="SKILL OR COMBINED PROMPT"):
+def _drive(hook_results, *, review_memory, explicit=False, task_cfg=None, prompt="SKILL OR COMBINED PROMPT",
+           policy=SkillWritePolicy.AUTOMATIC):
     fork = _fork()
-    parent = SimpleNamespace(model="big-model", provider="anthropic", session_id="s1", platform="cli")
+    parent = SimpleNamespace(model="big-model", provider="anthropic", session_id="s1", platform="cli",
+                             _skill_write_policy=policy)
     hook_calls, admitted = [], []
 
     def fake_invoke(name, **kwargs):
@@ -76,6 +79,34 @@ def test_combined_review_runs_memory_only_without_skill_manage(hook_results, ski
     assert ("skill_manage" in admitted[0]) is not skipped
     assert message.startswith(bg._MEMORY_REVIEW_PROMPT) is skipped
     assert ("skill_manage" in message.split("Exception —")[-1]) is not skipped
+
+
+@pytest.mark.parametrize("policy", [SkillWritePolicy.EXPLICIT, SkillWritePolicy.DISABLED])
+def test_memory_review_cannot_write_skills_even_via_extra_tools(policy):
+    fork, calls, admitted = _drive([], review_memory=True, policy=policy, prompt=bg._MEMORY_REVIEW_PROMPT,
+                                   task_cfg={"extra_tools": ["skill_manage", "extra"]})
+    assert len(calls) == 1
+    assert admitted == [{"memory", "extra"}]
+    message = fork.run_conversation.call_args.kwargs["user_message"]
+    assert message.startswith(bg._MEMORY_REVIEW_PROMPT)
+    assert "skill_manage" not in message
+
+
+@pytest.mark.parametrize("policy", [SkillWritePolicy.EXPLICIT, SkillWritePolicy.DISABLED])
+def test_refine_keeps_focus_and_respects_skill_write_policy(policy):
+    _, prompt = bg.spawn_background_review_thread(
+        SimpleNamespace(_skill_write_policy=policy), [], review_memory=True, review_skills=True,
+        explicit=True, focus="remember my timezone", task_cfg={})
+    fork, calls, admitted = _drive([], review_memory=True, explicit=True, policy=policy, prompt=prompt)
+    assert calls == []
+    message = fork.run_conversation.call_args.kwargs["user_message"]
+    assert "remember my timezone" in message
+    if policy is SkillWritePolicy.EXPLICIT:
+        assert message.startswith(bg._COMBINED_REVIEW_PROMPT)
+        assert admitted == [{"memory", "skill_manage"}]
+    else:
+        assert message.startswith(bg._MEMORY_REVIEW_PROMPT)
+        assert admitted == [{"memory"}]
 
 
 def test_overlapping_sessions_both_apply_the_review_policy():

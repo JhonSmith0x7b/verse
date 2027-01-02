@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent.prompt_builder import SKILLS_GUIDANCE
+from agent.verse_policy import EXPLICIT_GUIDANCE
 from hermes_cli import sessions_cmd
 from hermes_cli.sessions_cmd import _cmd_repair_prompts
 from persistence_assembly import open_persistence, profile_scope
@@ -67,6 +68,8 @@ def test_unpinned_row_is_unverifiable_and_apply_json_clears_only_verified(db, mo
     db.sessions.update_tool_pin(verified, _pin("skills_list", "skill_manage"))
     healthy = seed_session(db, "healthy-1", "telegram", system_prompt=HEALTHY)
     db.sessions.update_tool_pin(healthy, _pin("skills_list", "skill_manage"))
+    explicit = seed_session(db, "explicit-1", "telegram", system_prompt=EXPLICIT_GUIDANCE)
+    db.sessions.update_tool_pin(explicit, _pin("skills_list", "skill_manage"))
 
     payload = _apply_json(db, monkeypatch, capsys)
 
@@ -77,6 +80,7 @@ def test_unpinned_row_is_unverifiable_and_apply_json_clears_only_verified(db, mo
     assert not (session_row(db, verified)["system_prompt"] or "")
     assert session_row(db, verified)["tool_names"]  # the skill_manage pin survives the clear
     assert session_row(db, healthy)["system_prompt"] == HEALTHY
+    assert session_row(db, explicit)["system_prompt"] == EXPLICIT_GUIDANCE
 
 
 def test_scan_leaves_reduced_memory_only_zero_skills_rows_and_session_id_overrides(db, monkeypatch, capsys):

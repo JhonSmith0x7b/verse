@@ -15,6 +15,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.verse_policy import SkillWritePolicy, current_write_policy
 from utils import atomic_write_text
 from approval.threat_patterns import first_threat_message as _first_threat_message, scan_for_threats
 from tools.context import host_feature_enabled
@@ -411,7 +412,7 @@ def _oversized_entry_message(target: str, before: list[str], after: list[str], l
                  f"{len(too_long) - room:,} more chars of space including separators.")
     else:
         space = f"{room:,} chars are free for {'the complete entry' if one else 'those entries together'}."
-    skill = "" if target == "user" else (
+    skill = "" if target == "user" or current_write_policy() is not SkillWritePolicy.AUTOMATIC else (
         "If it is a reusable procedure or reference, keep the full text where it loads only when needed: create a "
         "skill with skill_manage, confirm it with skill_view, then add a short pointer entry here (e.g. 'Release "
         "checklist: see skill <name>'). Add the pointer only after the skill exists so memory never points at a "

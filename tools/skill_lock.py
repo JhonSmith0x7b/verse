@@ -21,7 +21,12 @@ import re
 import shlex
 from typing import Iterable
 
-from agent.skill_utils import get_all_skills_dirs, iter_installed_skill_mds
+from agent.skill_utils import (
+    PROJECT_SKILLS_SUBDIRS, _current_project_root, get_all_skills_dirs, get_external_skills_dirs,
+    get_skill_create_dir, iter_installed_skill_mds,
+)
+from agent.verse_policy import SkillWritePolicy, current_write_policy
+from hermes_constants import get_skills_dir
 
 # Verbs whose every path operand is written (or removed/renamed).
 _WRITES_EVERY_OPERAND = frozenset({
@@ -75,10 +80,22 @@ def _skill_dirs(names: set[str] | None) -> list[tuple[str, str]]:
     return sorted(found.items())
 
 
+def _read_only_roots() -> list[tuple[str, str]]:
+    """An empty name protects a whole root, including the first skill created there."""
+    roots = [get_skills_dir(), *get_external_skills_dirs()]
+    if create_dir := get_skill_create_dir():
+        roots.append(create_dir)
+    if project := _current_project_root(trusted=True):
+        roots.extend(project / subdir for subdir in PROJECT_SKILLS_SUBDIRS)
+    return [("", os.path.realpath(root)) for root in roots]
+
+
 def _guard_state() -> tuple[list[tuple[str, str]], str | None]:
     """The locked skills, plus the read error when the sidecar exists but cannot be read or parsed.
     The guards then fail CLOSED over every skill in the profile: an unknown lock set is not "nothing is
     locked", and ``locked_skill_names`` keeps its best-effort answer for the listings (#147986)."""
+    if current_write_policy() is SkillWritePolicy.DISABLED:
+        return _read_only_roots(), None
     try:
         names = set(_skill_usage().locked_skill_names(strict=True))
     except (OSError, ValueError) as e:  # json.JSONDecodeError subclasses ValueError
@@ -107,7 +124,12 @@ def _inside(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
+WRITE_DISABLED_REFUSAL = "Skill writes are disabled by skills.write_policy."
+
+
 def skill_refusal(name: str) -> str:
+    if not name:
+        return WRITE_DISABLED_REFUSAL
     return (f"Skill '{name}' is locked by the user, so the agent cannot change it: skill_manage, "
             f"write_file, patch and terminal all refuse. Don't retry or work around it (no copying it "
             f"under another name); tell the user what you would change. They can unlock it with "
@@ -360,6 +382,10 @@ def _check_git(verb: str, args: list[str], scope: _Scope) -> str | None:
         elif flag in ("-c", "--git-dir", "--work-tree") and rest:
             rest.pop(0)
     if rest and rest[0] in _GIT_MUTATIONS:
+        # A project's skill roots must not freeze ordinary git work in the rest of its checkout.
+        if current_write_policy() is SkillWritePolicy.DISABLED:
+            targets = _Scope(where, scope.locked, scope.record, scope.depth, scope.env)
+            return targets.hit(".") or targets.first_hit(_operands(rest[1:]))
         return _hit(where, scope.locked, scope.record, ancestor="any")
     return None
 

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.delegation_context import owned_kanban_task
+from agent.verse_policy import EXPLICIT_GUIDANCE, READ_ONLY_GUIDANCE, SkillWritePolicy, get_write_policy
 from agent.prompt_cache_scope import conversation_id
 from agent.model_guidance.follow_through import (
     FOLLOW_THROUGH_GUIDANCE, FOLLOW_THROUGH_MODELS, GPT_BATCH_GUIDANCE, GPT_REPLY_GUIDANCE, UNATTENDED_FOLLOW_THROUGH_GUIDANCE,
@@ -303,6 +304,13 @@ def _profile_name_for_home(home: Path) -> str:
 def _tool_guidance_block(agent: Any) -> Optional[str]:
     """Tool-aware behavioral guidance, injected only when the tools are loaded."""
     names = agent.valid_tool_names
+    policy = get_write_policy(agent)
+    skill_guidance = None
+    if policy is SkillWritePolicy.DISABLED:
+        if {"skills_list", "skill_view"}.intersection(names):
+            skill_guidance = READ_ONLY_GUIDANCE
+    elif "skill_manage" in names:
+        skill_guidance = EXPLICIT_GUIDANCE if policy is SkillWritePolicy.EXPLICIT else SKILLS_GUIDANCE
     # With both memory stores disabled no store is built, so the full guidance
     # would steer the model at a tool that always answers "Memory is not
     # available"; with only USER.md enabled the narrower block is used.
@@ -312,6 +320,7 @@ def _tool_guidance_block(agent: Any) -> Optional[str]:
             getattr(agent, "_memory_enabled", True),
             getattr(agent, "_user_profile_enabled", True),
             skill_manage_available="skill_manage" in names,
+            write_policy=policy,
         )
     # Kanban lifecycle: resolved once at __init__ (_kanban_worker_guidance);
     # fallback paths must also limit task protocol guidance to dispatcher workers.
@@ -321,7 +330,7 @@ def _tool_guidance_block(agent: Any) -> Optional[str]:
     tool_guidance = [
         memory_guidance,
         SESSION_SEARCH_GUIDANCE if "session_search" in names else None,
-        SKILLS_GUIDANCE if "skill_manage" in names else None,
+        skill_guidance,
         _kanban_guidance,
         _cron_guidance(agent),
     ]
@@ -383,7 +392,8 @@ def _skills_prompt(agent: Any) -> str:
         _compact_cats = frozenset()
     return _pb.build_skills_system_prompt(available_tools=agent.valid_tool_names, available_toolsets=avail_toolsets,
                                          compact_categories=_compact_cats or None, skills_dir_override=_agent_skills_dir(agent),
-                                         include_gateway_guides=gateway_guides_in_reach(agent))
+                                         include_gateway_guides=gateway_guides_in_reach(agent),
+                                         coach_writes=get_write_policy(agent) is SkillWritePolicy.AUTOMATIC)
 
 
 def _auto_load_parts(agent: Any) -> list[str]:

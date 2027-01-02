@@ -17,6 +17,7 @@ import threading
 import time
 from typing import Any, Optional
 
+from agent.verse_policy import SkillWritePolicy, current_write_policy
 from home_retirement import per_home
 from tools import context as tool_context, schema_sanitizer
 from tools.registry import (
@@ -171,7 +172,7 @@ def _tool_defs_cache_key(
         frozenset(disabled_toolsets) if disabled_toolsets else None, registry._generation, cfg_fp,
         bool(os.environ.get("HERMES_KANBAN_TASK")), bool(skip_tool_search_assembly),
         _is_delegated_child_context(), _is_dispatcher_owned_worker(), profile_scope, check_fn_cache_epoch(),
-        hosted_scope() is not None,
+        hosted_scope() is not None, current_write_policy(),
     )
 
 
@@ -311,6 +312,7 @@ def _compose_rewriters(*fns):
 
 
 _DYNAMIC_SCHEMA_REWRITERS = {
+    "skill_manage": lambda td, available: None if current_write_policy() is SkillWritePolicy.DISABLED else td,
     "execute_code": _rewrite_execute_code,
     "discord": _discord_rewriter("get_dynamic_schema_core"),
     "discord_admin": _discord_rewriter("get_dynamic_schema_admin"),
